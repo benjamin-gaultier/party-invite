@@ -1,5 +1,6 @@
 // Party Invite frontend: no framework, no build step.
-// Routes: "/" (create an event), "/mes-evenements" (hosted + joined events) and "/e/:id" (an event).
+// Routes: "/" (create an event), "/mes-evenements" (hosted + joined events), "/e/:id" (an event)
+// and "/confidentialite" (the privacy note).
 
 import { EN, TR } from "./i18n.js";
 
@@ -456,7 +457,7 @@ function shareUrl(eventId) {
 }
 
 function navigate(path) {
-  history.pushState(null, "", path);
+  history.pushState({ inApp: true }, "", path); // inApp: there is a page of this app to go back to
   route();
 }
 
@@ -1032,7 +1033,7 @@ function renderHome() {
       </label>
       <button class="primary" type="submit">${t("Créer l'événement et obtenir le lien")}</button>
     </form>
-
+    ${siteFooter()}
   `;
 
   const form = document.getElementById("create");
@@ -1085,6 +1086,7 @@ function renderMine() {
       ${offline ? `<p class="muted small center">${t("Hors ligne : liste enregistrée sur cet appareil.")}</p>` : ""}
       ${section(`${icon("crown")} ${t("J'organise")}`, sorted.filter((e) => e.isHost), t(`Aucun pour l'instant. <a href="/">Créez un événement</a> !`))}
       ${section(`${icon("mail")} ${t("Je suis invité·e")}`, sorted.filter((e) => !e.isHost), t("Quand quelqu'un vous envoie un lien et que vous le rejoignez, il apparaîtra ici."))}
+      ${siteFooter()}
     `;
   };
 
@@ -1199,6 +1201,7 @@ function renderJoin(eventId, preview) {
       <button class="primary" type="submit">${t("Rejoindre la soirée")}</button>
       <p class="muted small center">${t("Pas besoin de compte. Ce navigateur se souviendra de vous.")}</p>
     </form>`}
+    ${siteFooter()}
   `;
   const form = document.getElementById("join");
   if (!form) return;
@@ -1512,7 +1515,7 @@ function spaceHtml(eventId, data, identity) {
       </form>
     </section>
 
-    <p class="center small self-links"><button class="link" id="rename">${t("Changer mon prénom")}</button><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button></p>
+    <p class="center small self-links"><button class="link" id="rename">${t("Changer mon prénom")}</button><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button><a class="link" href="/confidentialite">${t("Confidentialité")}</a></p>
 
     ${
       me.isHost
@@ -3650,6 +3653,171 @@ function renderMessage(text) {
   app.innerHTML = `<nav class="topbar lang-only">${langSwitch()}</nav><section class="card center stack"><div class="hero-icon">${icon("search")}</div><p>${esc(text)}</p><a class="btn primary" href="/">${t("Créer un événement")}</a></section>`;
 }
 
+// ---------- privacy note ("/confidentialite") ----------
+// The small link at the bottom of the home page, the join screen and "Mes événements"
+// (the event page has it next to "Mon lien personnel").
+function siteFooter() {
+  return `<p class="center small site-footer"><a href="/confidentialite">${t("Confidentialité")}</a></p>`;
+}
+
+// What the site is set to do with old events and whether it has a contact address: GET /api/config.
+// Asked once per page load; null when the server can't be reached.
+let siteConfig;
+function loadSiteConfig() {
+  siteConfig ??= api("/config").catch(() => {
+    siteConfig = undefined; // try again at the next visit of the page
+    return null;
+  });
+  return siteConfig;
+}
+
+// EVERY sentence of this page is a factual claim about what the code does. Each one has a
+// "CLAIM" comment right above it saying where it was checked: when that code changes, change the
+// sentence (and its English and Turkish in i18n.js). One t() per paragraph, so the translation
+// check sees each of them.
+function renderPrivacy() {
+  setBackground(null, 0);
+  applyColor("");
+  document.title = `${t("Confidentialité")} · Party Invite`;
+  const p = (text) => `<p>${text}</p>`;
+  const section = (title, paragraphs) => `<section class="card stack privacy-section"><h2>${title}</h2>${paragraphs.join("")}</section>`;
+
+  app.innerHTML = `
+    <nav class="topbar">${history.state?.inApp ? `<button type="button" class="link" id="privacy-back">← ${t("Retour")}</button>` : `<a href="/">← ${t("Accueil")}</a>`}${langSwitch()}</nav>
+    <header class="hero"><div class="hero-icon">${icon("lock")}</div><h1>${t("Confidentialité")}</h1>
+      ${
+        // CLAIM intro: no sign-up anywhere (joining = POST /api/parties/:id/join with {name} only; creating = POST /api/parties
+        // with hostName); no ad or tracker script (public/index.html loads only /app.js; script-src in public/_headers).
+        `<p class="muted">${t("Party Invite sert à organiser une soirée entre proches. Pas de compte, pas d'e-mail, pas de mot de passe, pas de publicité. Voici ce que le site garde, et pourquoi.")}</p>`
+      }
+    </header>
+
+    ${section(t("Ce que le site enregistre"), [
+      // CLAIM stored-guest: tables guests (name, rsvp, plus_ones: migrations 0001, 0011), routes PUT …/rsvp and …/plus-ones in src/index.ts.
+      p(t("Le prénom que vous tapez, votre réponse (oui, peut-être, non) et, si vous l'indiquez, les personnes qui viennent avec vous.")),
+      // CLAIM stored-posts: tables comments, comment_likes, photos, checklist_items, song_adds; files in the R2 bucket PHOTOS
+      // (album photos "<event>/<id>", comment pictures "<event>/c/<id>").
+      p(t("Ce que vous publiez : commentaires, réactions, images et photos, ce que vous ajoutez à la liste « Qui apporte quoi ? » et les chansons que vous ajoutez à la playlist.")),
+      // CLAIM stored-host: table events (title, date, time, address, description, theme, playlist_url, playlist_note, color),
+      // event_backgrounds; spotify_links (account_name, tokens sealed with AES-GCM: seal() in src/index.ts).
+      p(t("Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.")),
+      // CLAIM purpose: nothing in src/index.ts sends this data anywhere but to the event's guests (fullEvent) and to the
+      // services listed below.
+      p(t("Tout cela sert uniquement à afficher l'événement à ses invités.")),
+    ])}
+
+    ${section(t("Ce qui reste dans votre navigateur"), [
+      // CLAIM browser-key: token = randomId(24) in insertGuest (src/index.ts); kept in localStorage "party-invite:v1" with
+      // guestId, name, title, date, time, isHost, notifSeen and lastName (setIdentity in this file); language in
+      // "party-invite:lang". These are the only two localStorage keys; no sessionStorage, no IndexedDB.
+      p(t("Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.")),
+      // CLAIM browser-loss: the server keeps only the hash of the token, so it can't give it back; personalUrl() builds
+      // "/e/<id>#k=<token>", openPersonalLink() restores the identity from it.
+      p(t("Si vous effacez les données du navigateur ou changez de téléphone, la clé est perdue. Seul votre lien personnel (« Mon lien personnel », en bas de l'événement) permet de retrouver votre place. Gardez-le pour vous : quiconque l'a peut agir à votre place.")),
+      // CLAIM cookie: the only setCookie in src/index.ts is STATE_COOKIE "spotify_state" (POST …/spotify/connect, host only):
+      // httpOnly, maxAge 900 s, path /api/spotify. Nothing in public/ writes document.cookie.
+      p(t("Le site ne dépose qu'un seul cookie : il dure 15 minutes et ne concerne que l'organisateur, au moment où il connecte Spotify. Aucun cookie de suivi.")),
+    ])}
+
+    ${section(t("Qui voit quoi"), [
+      // CLAIM see-link: the `preview` of GET /api/parties/:id without a token (title, date, time, theme, background_version,
+      // color, hostName, going) and GET …/background; the same fields in the link-preview tags (eventTags).
+      p(t("Toute personne qui a le lien de l'événement voit son titre, sa date et son heure, son thème, ses couleurs et son image de fond, le prénom de l'organisateur et le nombre de personnes qui viennent.")),
+      // CLAIM see-inside: fullEvent() in src/index.ts is only returned to a valid guest token (currentGuest).
+      p(t("Une fois entrés avec leur prénom, les invités voient le reste : adresse, détails, invités et réponses, commentaires, photos, listes et chansons.")),
+      // CLAIM see-hosts: DELETE …/guests/:guestId (host), DELETE …/comments/:commentId (author or host),
+      // DELETE …/photos/:photoId (author or host).
+      p(t("Les organisateurs peuvent retirer un invité et supprimer un commentaire ou une photo.")),
+      // CLAIM see-images: GET …/photos/:photoId, GET …/comment-images/:imageId and GET …/background take no token;
+      // event, photo and picture ids are random (randomId).
+      p(t("Les images s'ouvrent par une adresse impossible à deviner, sans autre vérification : une personne à qui l'on transmet cette adresse peut voir l'image.")),
+    ])}
+
+    ${section(t("Les autres services"), [
+      // CLAIM cloudflare: wrangler.jsonc (Worker, D1 database, R2 bucket, "observability": enabled = request logs kept by
+      // Cloudflare). NOT IN THE CODE: how long Cloudflare keeps its logs.
+      p(t("Cloudflare héberge le site, sa base de données et ses fichiers. Comme tout hébergeur, il reçoit votre adresse IP pour vous répondre et tient des journaux techniques.")),
+      // CLAIM analytics: public/_headers ALLOWS Cloudflare Web Analytics (static.cloudflareinsights.com) but nothing in
+      // public/ loads it: whether it runs is a setting of the Cloudflare dashboard. Hence "quand elle est activée".
+      p(t("La mesure d'audience de Cloudflare, quand elle est activée, compte les visites sans cookie.")),
+      // CLAIM fonts: public/index.html (<link> to fonts.googleapis.com) and loadFonts() in this file; font-src fonts.gstatic.com.
+      p(t("Les polices d'écriture sont chargées depuis Google Fonts : Google reçoit donc votre adresse IP à l'ouverture du site.")),
+      // CLAIM spotify: the <iframe> to open.spotify.com/embed in the music card (only when the event has a playlist link);
+      // GET …/spotify/search calls Spotify from the Worker with the host's token and only q/type/limit/market;
+      // POST …/spotify/songs adds the track to the host's playlist; covers are <img> from Spotify (song_adds.image).
+      // NOT IN THE CODE: what Spotify does inside its player ("peut").
+      p(t("Spotify, seulement si l'organisateur ajoute une playlist : le lecteur et les pochettes viennent de Spotify, qui peut déposer ses propres cookies dans son lecteur. Vos recherches de chansons passent par notre serveur : Spotify reçoit le texte cherché, pas votre nom.")),
+      // CLAIM giphy: GET …/gifs in src/index.ts sends GIPHY only api_key, limit, rating, lang and q, from the Worker;
+      // the pictures are <img> from GIPHY (gifUrl() → media.giphy.com, and the `preview` URLs of the search results).
+      p(t("GIPHY, pour les GIF : votre recherche passe par notre serveur, GIPHY reçoit le texte cherché, pas votre nom ni votre adresse IP. Les GIF affichés, eux, sont chargés directement depuis GIPHY, qui voit alors votre adresse IP.")),
+      // CLAIM links: plain links, opened only on tap: wa.me (share card), googleCalendarUrl(), mapsUrl() ("Itinéraire").
+      p(t("Les boutons WhatsApp, Google Agenda et Itinéraire (Google Maps) n'ouvrent ces services que lorsque vous les touchez.")),
+    ])}
+
+    ${section(t("Comment c'est protégé"), [
+      // CLAIM hash: insertGuest stores sha256(token) in guests.token_hash; tokenHash() hashes what the browser sends.
+      p(t("Le serveur ne garde qu'une empreinte de votre clé (un hachage), pas la clé elle-même.")),
+      // CLAIM ip: the only use of the IP is clientIp() → throttle(): key = sha256(ip) cut to 32 characters, in rate_limits;
+      // rows older than two hours are deleted by the nightly housekeeping() (src/index.ts, cron in wrangler.jsonc).
+      p(t("Le site n'enregistre pas votre adresse IP. Pour freiner les abus, il compte les demandes trop rapprochées à partir d'une empreinte de cette adresse ; ces compteurs sont effacés au plus tard le lendemain.")),
+      // CLAIM exif: shrinkPhoto()/encodeJpeg() redraw each photo on a canvas and send the JPEG (album and comments);
+      // GIF files are sent as they are.
+      p(t("Les photos sont réduites dans votre navigateur avant l'envoi, ce qui retire leurs informations cachées (lieu, appareil). Les GIF sont envoyés tels quels.")),
+    ])}
+
+    ${section(t("Combien de temps"), [
+      // CLAIM retention: filled in below from GET /api/config (retentionDays, retentionGraceDays), i.e. from the same
+      // retentionSetting() the nightly housekeeping uses. See retentionText().
+      `<p id="privacy-retention" aria-live="polite">…</p>`,
+      // CLAIM backups: NOT IN THE CODE. D1 keeps point-in-time backups ("Time Travel") for up to 30 days.
+      p(t("Après une suppression, des sauvegardes techniques de la base chez Cloudflare peuvent encore contenir les données pendant 30 jours au plus.")),
+    ])}
+
+    ${section(t("Faire supprimer vos données"), [
+      // CLAIM delete-own: DELETE …/comments/:commentId and DELETE …/photos/:photoId accept the author.
+      p(t("Vous pouvez supprimer vous-même vos commentaires et vos photos.")),
+      // CLAIM delete-guest: DELETE …/guests/:guestId in src/index.ts: the guests row and, by cascade, comments, reactions,
+      // song_adds and photos rows; album files and comment pictures are deleted from R2; checklist_items keep the text
+      // (added_by/claimed_by SET NULL); the token hash goes to removed_guests until the event is deleted.
+      p(t("L'organisateur peut vous retirer de l'événement : votre prénom, votre réponse, vos commentaires, réactions et photos sont effacés. Les chansons ajoutées restent dans sa playlist Spotify, et ce que vous aviez mis dans la liste « Qui apporte quoi ? » reste, sans votre prénom. L'empreinte de votre clé est gardée jusqu'à la suppression de l'événement, pour que ce navigateur ne puisse pas revenir.")),
+      // CLAIM delete-event: DELETE /api/parties/:id (creator only) → deleteEvent(): every R2 file under "<event>/", then
+      // the events row and every row that references it (ON DELETE CASCADE). The Spotify playlist is not touched.
+      p(t("Le créateur de l'événement peut le supprimer : tout est effacé, pour tout le monde. Seule la playlist reste sur Spotify.")),
+      // CLAIM ask: there is no "delete me" button for a guest (no such route).
+      p(t("Pour faire retirer vos données, demandez à l'organisateur de votre événement.")),
+      // CLAIM contact: shown only when the optional CONTACT_EMAIL variable is set (GET /api/config → contactEmail).
+      `<p id="privacy-contact" hidden></p>`,
+    ])}
+  `;
+
+  document.getElementById("privacy-back")?.addEventListener("click", () => history.back());
+  loadSiteConfig().then((config) => {
+    const retention = document.getElementById("privacy-retention");
+    if (!retention) return; // the page was left meanwhile
+    retention.textContent = retentionText(config);
+    const contact = document.getElementById("privacy-contact");
+    if (config?.contactEmail) {
+      contact.innerHTML = t("Vous pouvez aussi écrire au responsable du site : {email}", { email: `<a href="mailto:${esc(config.contactEmail)}">${esc(config.contactEmail)}</a>` });
+      contact.hidden = false;
+    }
+  });
+}
+
+// The sentence about how long events are kept, from the site's actual setting.
+function retentionText(config) {
+  // CLAIM retention-unknown: the setting could not be read: say so rather than guess.
+  if (!config || !Number.isInteger(config.retentionDays)) return t("La durée de conservation n'a pas pu être chargée. Réessayez plus tard.");
+  // CLAIM retention-on: housekeeping() → deleteOldEvents() in src/index.ts, rule eventIsDue() in src/housekeeping.ts.
+  if (config.retentionDays > 0) {
+    return t("Un événement et tout son contenu sont supprimés automatiquement une fois passés {n} jours après sa date (mais jamais moins de {grace} jours après sa création ou sa dernière modification par un organisateur). Son créateur peut le supprimer avant.", {
+      n: config.retentionDays,
+      grace: config.retentionGraceDays,
+    });
+  }
+  // CLAIM retention-off: RETENTION_DAYS unset → housekeeping() deletes no event.
+  return t("Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.");
+}
+
 // ---------- router ----------
 
 function route() {
@@ -3661,6 +3829,7 @@ function route() {
     spotifyRedirectNotice();
     renderEvent(match[1], linkToken);
   } else if (/^\/mes-evenements\/?$/.test(location.pathname)) renderMine();
+  else if (/^\/confidentialite\/?$/.test(location.pathname)) renderPrivacy();
   else renderHome();
 }
 

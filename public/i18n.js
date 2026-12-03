@@ -403,6 +403,86 @@ export const EN = {
   "Rien dans la liste pour l'instant. Proposez quelque chose à apporter !": "Nothing on the list yet. Suggest something to bring!",
   "Chose à apporter": "Thing to bring",
   "Chips, glaçons, dessert…": "Crisps, ice, dessert…",
+
+  // privacy note (/confidentialite): every entry is a factual claim, see renderPrivacy in app.js
+  "Confidentialité":
+    "Privacy",
+  "Accueil":
+    "Home",
+  "Party Invite sert à organiser une soirée entre proches. Pas de compte, pas d'e-mail, pas de mot de passe, pas de publicité. Voici ce que le site garde, et pourquoi.":
+    "Party Invite is for organising a party with people you know. No account, no email, no password, no ads. Here is what the site keeps, and why.",
+  "Ce que le site enregistre":
+    "What the site stores",
+  "Le prénom que vous tapez, votre réponse (oui, peut-être, non) et, si vous l'indiquez, les personnes qui viennent avec vous.":
+    "The first name you type, your answer (yes, maybe, no) and, if you say so, the people coming with you.",
+  "Ce que vous publiez : commentaires, réactions, images et photos, ce que vous ajoutez à la liste « Qui apporte quoi ? » et les chansons que vous ajoutez à la playlist.":
+    "What you post: comments, reactions, pictures and photos, what you add to the “Who's bringing what?” list and the songs you add to the playlist.",
+  "Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.":
+    "If you are the organiser: the event's details (title, date, time, address, details, theme, colours, background picture, playlist link). If you connect Spotify: the name of your account and the permission to add songs to your playlist, kept encrypted.",
+  "Tout cela sert uniquement à afficher l'événement à ses invités.":
+    "All of this is only used to show the event to its guests.",
+  "Ce qui reste dans votre navigateur":
+    "What stays in your browser",
+  "Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.":
+    "When you create or join an event, the site draws a random secret key and keeps it in this browser (local storage), with your first name, the list of your events and the language you chose. That key is how the site recognises you.",
+  "Si vous effacez les données du navigateur ou changez de téléphone, la clé est perdue. Seul votre lien personnel (« Mon lien personnel », en bas de l'événement) permet de retrouver votre place. Gardez-le pour vous : quiconque l'a peut agir à votre place.":
+    "If you clear the browser's data or change phone, the key is lost. Only your personal link (“My personal link”, at the bottom of the event) gets you back in. Keep it to yourself: anyone who has it can act as you.",
+  "Le site ne dépose qu'un seul cookie : il dure 15 minutes et ne concerne que l'organisateur, au moment où il connecte Spotify. Aucun cookie de suivi.":
+    "The site sets a single cookie: it lasts 15 minutes and only concerns the organiser, at the moment they connect Spotify. No tracking cookies.",
+  "Qui voit quoi":
+    "Who sees what",
+  "Toute personne qui a le lien de l'événement voit son titre, sa date et son heure, son thème, ses couleurs et son image de fond, le prénom de l'organisateur et le nombre de personnes qui viennent.":
+    "Anyone who has the event's link sees its title, date and time, theme, colours and background picture, the organiser's first name and how many people are coming.",
+  "Une fois entrés avec leur prénom, les invités voient le reste : adresse, détails, invités et réponses, commentaires, photos, listes et chansons.":
+    "Once they are in with their first name, guests see the rest: address, details, guests and answers, comments, photos, lists and songs.",
+  "Les organisateurs peuvent retirer un invité et supprimer un commentaire ou une photo.":
+    "Organisers can remove a guest and delete a comment or a photo.",
+  "Les images s'ouvrent par une adresse impossible à deviner, sans autre vérification : une personne à qui l'on transmet cette adresse peut voir l'image.":
+    "Pictures open from an address that can't be guessed, with no other check: someone who is given that address can see the picture.",
+  "Les autres services":
+    "Other services",
+  "Cloudflare héberge le site, sa base de données et ses fichiers. Comme tout hébergeur, il reçoit votre adresse IP pour vous répondre et tient des journaux techniques.":
+    "Cloudflare hosts the site, its database and its files. Like any host, it receives your IP address in order to answer you, and keeps technical logs.",
+  "La mesure d'audience de Cloudflare, quand elle est activée, compte les visites sans cookie.":
+    "Cloudflare's audience measurement, when it is switched on, counts visits without cookies.",
+  "Les polices d'écriture sont chargées depuis Google Fonts : Google reçoit donc votre adresse IP à l'ouverture du site.":
+    "Fonts are loaded from Google Fonts, so Google receives your IP address when the site opens.",
+  "Spotify, seulement si l'organisateur ajoute une playlist : le lecteur et les pochettes viennent de Spotify, qui peut déposer ses propres cookies dans son lecteur. Vos recherches de chansons passent par notre serveur : Spotify reçoit le texte cherché, pas votre nom.":
+    "Spotify, only if the organiser adds a playlist: the player and the cover pictures come from Spotify, which may set its own cookies in its player. Your song searches go through our server: Spotify receives the text you searched for, not your name.",
+  "GIPHY, pour les GIF : votre recherche passe par notre serveur, GIPHY reçoit le texte cherché, pas votre nom ni votre adresse IP. Les GIF affichés, eux, sont chargés directement depuis GIPHY, qui voit alors votre adresse IP.":
+    "GIPHY, for GIFs: your search goes through our server, so GIPHY receives the text you searched for, not your name or your IP address. The GIFs on screen, however, are loaded straight from GIPHY, which then sees your IP address.",
+  "Les boutons WhatsApp, Google Agenda et Itinéraire (Google Maps) n'ouvrent ces services que lorsque vous les touchez.":
+    "The WhatsApp, Google Calendar and Directions (Google Maps) buttons only open those services when you tap them.",
+  "Comment c'est protégé":
+    "How it is protected",
+  "Le serveur ne garde qu'une empreinte de votre clé (un hachage), pas la clé elle-même.":
+    "The server only keeps a fingerprint of your key (a hash), not the key itself.",
+  "Le site n'enregistre pas votre adresse IP. Pour freiner les abus, il compte les demandes trop rapprochées à partir d'une empreinte de cette adresse ; ces compteurs sont effacés au plus tard le lendemain.":
+    "The site does not store your IP address. To slow down abuse, it counts requests that come too fast using a fingerprint of that address; these counters are erased the next day at the latest.",
+  "Les photos sont réduites dans votre navigateur avant l'envoi, ce qui retire leurs informations cachées (lieu, appareil). Les GIF sont envoyés tels quels.":
+    "Photos are shrunk in your browser before they are sent, which removes their hidden information (place, device). GIFs are sent as they are.",
+  "Combien de temps":
+    "How long",
+  "Après une suppression, des sauvegardes techniques de la base chez Cloudflare peuvent encore contenir les données pendant 30 jours au plus.":
+    "After a deletion, technical backups of the database at Cloudflare may still hold the data for 30 days at most.",
+  "Faire supprimer vos données":
+    "Getting your data removed",
+  "Vous pouvez supprimer vous-même vos commentaires et vos photos.":
+    "You can delete your own comments and photos yourself.",
+  "L'organisateur peut vous retirer de l'événement : votre prénom, votre réponse, vos commentaires, réactions et photos sont effacés. Les chansons ajoutées restent dans sa playlist Spotify, et ce que vous aviez mis dans la liste « Qui apporte quoi ? » reste, sans votre prénom. L'empreinte de votre clé est gardée jusqu'à la suppression de l'événement, pour que ce navigateur ne puisse pas revenir.":
+    "The organiser can remove you from the event: your first name, your answer, your comments, reactions and photos are erased. Songs you added stay in their Spotify playlist, and what you put on the “Who's bringing what?” list stays, without your name. The fingerprint of your key is kept until the event is deleted, so that this browser can't come back.",
+  "Le créateur de l'événement peut le supprimer : tout est effacé, pour tout le monde. Seule la playlist reste sur Spotify.":
+    "The event's creator can delete it: everything is erased, for everyone. Only the playlist stays on Spotify.",
+  "Pour faire retirer vos données, demandez à l'organisateur de votre événement.":
+    "To have your data removed, ask the organiser of your event.",
+  "Vous pouvez aussi écrire au responsable du site : {email}":
+    "You can also write to the person who runs the site: {email}",
+  "La durée de conservation n'a pas pu être chargée. Réessayez plus tard.":
+    "The retention period could not be loaded. Try again later.",
+  "Un événement et tout son contenu sont supprimés automatiquement une fois passés {n} jours après sa date (mais jamais moins de {grace} jours après sa création ou sa dernière modification par un organisateur). Son créateur peut le supprimer avant.":
+    "An event and everything in it are deleted automatically once {n} days have passed after its date (but never less than {grace} days after it was created or last edited by an organiser). Its creator can delete it sooner.",
+  "Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.":
+    "An event and everything in it stay online until its creator deletes it: there is no automatic deletion for now.",
 };
 
 // Turkish. Names are kept out of case endings ("{name} ile", "{name} adlı kişiyi") so that
@@ -805,4 +885,84 @@ export const TR = {
   "Rien dans la liste pour l'instant. Proposez quelque chose à apporter !": "Listede henüz bir şey yok. Getirilecek bir şey önerin!",
   "Chose à apporter": "Getirilecek şey",
   "Chips, glaçons, dessert…": "Cips, buz, tatlı…",
+
+  // privacy note (/confidentialite): every entry is a factual claim, see renderPrivacy in app.js
+  "Confidentialité":
+    "Gizlilik",
+  "Accueil":
+    "Ana sayfa",
+  "Party Invite sert à organiser une soirée entre proches. Pas de compte, pas d'e-mail, pas de mot de passe, pas de publicité. Voici ce que le site garde, et pourquoi.":
+    "Party Invite, yakınlarınızla bir parti düzenlemek içindir. Hesap yok, e-posta yok, şifre yok, reklam yok. Sitenin neleri sakladığını ve nedenini aşağıda bulabilirsiniz.",
+  "Ce que le site enregistre":
+    "Sitenin kaydettikleri",
+  "Le prénom que vous tapez, votre réponse (oui, peut-être, non) et, si vous l'indiquez, les personnes qui viennent avec vous.":
+    "Yazdığınız ad, yanıtınız (evet, belki, hayır) ve belirtirseniz sizinle gelecek kişiler.",
+  "Ce que vous publiez : commentaires, réactions, images et photos, ce que vous ajoutez à la liste « Qui apporte quoi ? » et les chansons que vous ajoutez à la playlist.":
+    "Paylaştıklarınız: yorumlar, tepkiler, görseller ve fotoğraflar, “Kim ne getiriyor?” listesine ekledikleriniz ve çalma listesine eklediğiniz şarkılar.",
+  "Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.":
+    "Organizatörseniz: etkinlik bilgileri (başlık, tarih, saat, adres, ayrıntılar, tema, renkler, arka plan görseli, çalma listesi bağlantısı). Spotify'ı bağlarsanız: hesabınızın adı ve çalma listenize şarkı ekleme izni; bu izin şifrelenmiş olarak saklanır.",
+  "Tout cela sert uniquement à afficher l'événement à ses invités.":
+    "Bunların hepsi yalnızca etkinliği davetlilerine göstermek için kullanılır.",
+  "Ce qui reste dans votre navigateur":
+    "Tarayıcınızda kalanlar",
+  "Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.":
+    "Bir etkinlik oluşturduğunuzda veya bir etkinliğe katıldığınızda site rastgele bir gizli anahtar üretir ve bunu adınız, etkinlik listeniz ve seçtiğiniz dille birlikte bu tarayıcıda (yerel depolama) saklar. Site sizi bu anahtarla tanır.",
+  "Si vous effacez les données du navigateur ou changez de téléphone, la clé est perdue. Seul votre lien personnel (« Mon lien personnel », en bas de l'événement) permet de retrouver votre place. Gardez-le pour vous : quiconque l'a peut agir à votre place.":
+    "Tarayıcı verilerini silerseniz veya telefon değiştirirseniz anahtar kaybolur. Yerinizi yalnızca kişisel bağlantınızla (etkinliğin altındaki “Kişisel bağlantım”) geri alabilirsiniz. Onu kimseyle paylaşmayın: bağlantıya sahip olan herkes sizin adınıza işlem yapabilir.",
+  "Le site ne dépose qu'un seul cookie : il dure 15 minutes et ne concerne que l'organisateur, au moment où il connecte Spotify. Aucun cookie de suivi.":
+    "Site yalnızca tek bir çerez bırakır: 15 dakika sürer ve yalnızca Spotify'ı bağladığı anda organizatörü ilgilendirir. İzleme çerezi yoktur.",
+  "Qui voit quoi":
+    "Kim neyi görür",
+  "Toute personne qui a le lien de l'événement voit son titre, sa date et son heure, son thème, ses couleurs et son image de fond, le prénom de l'organisateur et le nombre de personnes qui viennent.":
+    "Etkinlik bağlantısına sahip olan herkes etkinliğin başlığını, tarihini ve saatini, temasını, renklerini ve arka plan görselini, organizatörün adını ve kaç kişinin geleceğini görür.",
+  "Une fois entrés avec leur prénom, les invités voient le reste : adresse, détails, invités et réponses, commentaires, photos, listes et chansons.":
+    "Adlarıyla içeri girdikten sonra davetliler gerisini de görür: adres, ayrıntılar, davetliler ve yanıtları, yorumlar, fotoğraflar, listeler ve şarkılar.",
+  "Les organisateurs peuvent retirer un invité et supprimer un commentaire ou une photo.":
+    "Organizatörler bir davetliyi çıkarabilir, bir yorumu veya fotoğrafı silebilir.",
+  "Les images s'ouvrent par une adresse impossible à deviner, sans autre vérification : une personne à qui l'on transmet cette adresse peut voir l'image.":
+    "Görseller, tahmin edilemeyen bir adresten, başka bir denetim olmadan açılır: bu adres kendisine iletilen bir kişi görseli görebilir.",
+  "Les autres services":
+    "Diğer hizmetler",
+  "Cloudflare héberge le site, sa base de données et ses fichiers. Comme tout hébergeur, il reçoit votre adresse IP pour vous répondre et tient des journaux techniques.":
+    "Siteyi, veritabanını ve dosyalarını Cloudflare barındırır. Her barındırma hizmeti gibi, size yanıt verebilmek için IP adresinizi alır ve teknik günlükler tutar.",
+  "La mesure d'audience de Cloudflare, quand elle est activée, compte les visites sans cookie.":
+    "Cloudflare'in ziyaret ölçümü, etkinleştirildiğinde ziyaretleri çerez kullanmadan sayar.",
+  "Les polices d'écriture sont chargées depuis Google Fonts : Google reçoit donc votre adresse IP à l'ouverture du site.":
+    "Yazı tipleri Google Fonts'tan yüklenir; bu nedenle site açıldığında Google IP adresinizi alır.",
+  "Spotify, seulement si l'organisateur ajoute une playlist : le lecteur et les pochettes viennent de Spotify, qui peut déposer ses propres cookies dans son lecteur. Vos recherches de chansons passent par notre serveur : Spotify reçoit le texte cherché, pas votre nom.":
+    "Spotify, yalnızca organizatör bir çalma listesi eklerse: oynatıcı ve kapak görselleri Spotify'dan gelir ve Spotify oynatıcısına kendi çerezlerini bırakabilir. Şarkı aramalarınız sunucumuz üzerinden geçer: Spotify aradığınız metni alır, adınızı almaz.",
+  "GIPHY, pour les GIF : votre recherche passe par notre serveur, GIPHY reçoit le texte cherché, pas votre nom ni votre adresse IP. Les GIF affichés, eux, sont chargés directement depuis GIPHY, qui voit alors votre adresse IP.":
+    "GIPHY, GIF'ler için: aramanız sunucumuz üzerinden geçer, GIPHY aradığınız metni alır; adınızı ve IP adresinizi almaz. Ekranda gösterilen GIF'ler ise doğrudan GIPHY'den yüklenir ve GIPHY o zaman IP adresinizi görür.",
+  "Les boutons WhatsApp, Google Agenda et Itinéraire (Google Maps) n'ouvrent ces services que lorsque vous les touchez.":
+    "WhatsApp, Google Takvim ve Yol tarifi (Google Haritalar) düğmeleri bu hizmetleri yalnızca dokunduğunuzda açar.",
+  "Comment c'est protégé":
+    "Nasıl korunuyor",
+  "Le serveur ne garde qu'une empreinte de votre clé (un hachage), pas la clé elle-même.":
+    "Sunucu anahtarınızın kendisini değil, yalnızca bir parmak izini (özet değerini) saklar.",
+  "Le site n'enregistre pas votre adresse IP. Pour freiner les abus, il compte les demandes trop rapprochées à partir d'une empreinte de cette adresse ; ces compteurs sont effacés au plus tard le lendemain.":
+    "Site IP adresinizi kaydetmez. Kötüye kullanımı yavaşlatmak için, çok sık gelen istekleri bu adresin bir parmak izi üzerinden sayar; bu sayaçlar en geç ertesi gün silinir.",
+  "Les photos sont réduites dans votre navigateur avant l'envoi, ce qui retire leurs informations cachées (lieu, appareil). Les GIF sont envoyés tels quels.":
+    "Fotoğraflar gönderilmeden önce tarayıcınızda küçültülür; bu da gizli bilgilerini (konum, cihaz) siler. GIF'ler olduğu gibi gönderilir.",
+  "Combien de temps":
+    "Ne kadar süre",
+  "Après une suppression, des sauvegardes techniques de la base chez Cloudflare peuvent encore contenir les données pendant 30 jours au plus.":
+    "Bir silme işleminden sonra, veritabanının Cloudflare'deki teknik yedekleri verileri en fazla 30 gün daha içerebilir.",
+  "Faire supprimer vos données":
+    "Verilerinizi sildirmek",
+  "Vous pouvez supprimer vous-même vos commentaires et vos photos.":
+    "Yorumlarınızı ve fotoğraflarınızı kendiniz silebilirsiniz.",
+  "L'organisateur peut vous retirer de l'événement : votre prénom, votre réponse, vos commentaires, réactions et photos sont effacés. Les chansons ajoutées restent dans sa playlist Spotify, et ce que vous aviez mis dans la liste « Qui apporte quoi ? » reste, sans votre prénom. L'empreinte de votre clé est gardée jusqu'à la suppression de l'événement, pour que ce navigateur ne puisse pas revenir.":
+    "Organizatör sizi etkinlikten çıkarabilir: adınız, yanıtınız, yorumlarınız, tepkileriniz ve fotoğraflarınız silinir. Eklediğiniz şarkılar organizatörün Spotify çalma listesinde kalır; “Kim ne getiriyor?” listesine yazdıklarınız da adınız olmadan kalır. Bu tarayıcının geri dönememesi için anahtarınızın parmak izi etkinlik silinene kadar saklanır.",
+  "Le créateur de l'événement peut le supprimer : tout est effacé, pour tout le monde. Seule la playlist reste sur Spotify.":
+    "Etkinliği oluşturan kişi onu silebilir: her şey herkes için silinir. Yalnızca çalma listesi Spotify'da kalır.",
+  "Pour faire retirer vos données, demandez à l'organisateur de votre événement.":
+    "Verilerinizin silinmesi için etkinliğinizin organizatörüne başvurun.",
+  "Vous pouvez aussi écrire au responsable du site : {email}":
+    "Sitenin sorumlusuna da yazabilirsiniz: {email}",
+  "La durée de conservation n'a pas pu être chargée. Réessayez plus tard.":
+    "Saklama süresi yüklenemedi. Daha sonra tekrar deneyin.",
+  "Un événement et tout son contenu sont supprimés automatiquement une fois passés {n} jours après sa date (mais jamais moins de {grace} jours après sa création ou sa dernière modification par un organisateur). Son créateur peut le supprimer avant.":
+    "Bir etkinlik ve tüm içeriği, tarihinin üzerinden {n} gün geçtikten sonra otomatik olarak silinir (ancak oluşturulmasından veya bir organizatörün son değişikliğinden sonra {grace} günden önce asla silinmez). Etkinliği oluşturan kişi onu daha önce silebilir.",
+  "Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.":
+    "Bir etkinlik ve tüm içeriği, onu oluşturan kişi silene kadar çevrimiçi kalır: şimdilik otomatik silme yoktur.",
 };

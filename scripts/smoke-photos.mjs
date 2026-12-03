@@ -100,8 +100,18 @@ const merged = await call(`/parties/${eventId}/guests/${dupId}?into=${guestId}`,
 check("merge moves photos", merged.data.photos.photos.find((p) => p.id === dupPhoto)?.guestId === guestId);
 const otherPhoto = (await call(`/parties/${eventId}/photos`, { method: "POST", form: photoForm(), token: other.token })).data.id;
 const otherId = (await call(`/parties/${eventId}`, { token: other.token })).data.me.id;
+// Their comment pictures too: the one in their comment and one they uploaded without posting it.
+const commentPicture = async (token) => (await (await fetch(`${base}/api/parties/${eventId}/comment-images`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "image/jpeg" }, body: jpeg(600) })).json()).id;
+const pictureStatus = async (id) => (await call(`/parties/${eventId}/comment-images/${id}`)).status;
+const [otherPosted, otherLoose, hostPosted] = [await commentPicture(other.token), await commentPicture(other.token), await commentPicture(host.token)];
+await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `bye\n[img:${otherPosted}:10x10]` }, token: other.token });
+await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `[img:${hostPosted}:10x10]` }, token: host.token });
 await call(`/parties/${eventId}/guests/${otherId}`, { method: "DELETE", token: host.token });
 check("removed guest's photos are gone", (await call(`/parties/${eventId}/photos/${otherPhoto}`)).status === 404);
+// The files are deleted right after the answer: give it a moment.
+for (let i = 0; i < 50 && ((await pictureStatus(otherPosted)) !== 404 || (await pictureStatus(otherLoose)) !== 404); i++) await new Promise((r) => setTimeout(r, 100));
+check("removed guest's comment pictures are gone (posted and not posted)", (await pictureStatus(otherPosted)) === 404 && (await pictureStatus(otherLoose)) === 404);
+check("another guest's comment picture stays", (await pictureStatus(hostPosted)) === 200);
 
 // Deleting the event removes everything
 await call(`/parties/${eventId}`, { method: "DELETE", token: host.token });

@@ -11,11 +11,13 @@
     "test": "node scripts/test-all.mjs",
     "check:i18n": "node scripts/check-i18n.mjs",
     "test:ics": "node scripts/test-ics.mjs",
+    "test:housekeeping": "node scripts/test-housekeeping.mjs",
     "smoke": "node scripts/smoke.mjs",
     "smoke:spotify": "node scripts/smoke-spotify.mjs",
     "smoke:photos": "node scripts/smoke-photos.mjs",
     "smoke:live": "node scripts/smoke-live.mjs",
     "smoke:limits": "node scripts/smoke-limits.mjs",
+    "smoke:scheduled": "node scripts/smoke-scheduled.mjs",
     "fake-spotify": "node scripts/fake-spotify.mjs",
     "fake-giphy": "node scripts/fake-giphy.mjs"
   },

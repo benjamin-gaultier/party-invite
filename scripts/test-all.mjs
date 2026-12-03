@@ -1,5 +1,6 @@
 // Runs every check, from a clean checkout: npm test
-//   1. static checks, no server: types, syntax of the browser files, translations, calendar builder
+//   1. static checks, no server: types, syntax of the browser files, translations, calendar builder,
+//      the rules of the nightly housekeeping
 //   2. the smoke scripts, each against its own local server (wrangler dev + the fake Spotify and
 //      GIPHY of this folder). Rate limits are counted per IP and every local request has the same
 //      one, so a script would eat the next one's quota (10 new events a minute). Each script
@@ -21,6 +22,12 @@ const SMOKES = ["smoke.mjs", "smoke-spotify.mjs", "smoke-photos.mjs", "smoke-liv
 // Tables dropped before a script's server starts: production gets no migration applied by
 // itself, so these scripts run on a database without the tables the Worker must create itself.
 const WITHOUT_TABLES = { "smoke-live.mjs": ["event_revs"] };
+// The nightly housekeeping (Cron Trigger), once per setting of RETENTION_DAYS: each its own server.
+const SCHEDULED = [
+  { mode: "on", vars: { RETENTION_DAYS: "365" }, what: "RETENTION_DAYS=365" },
+  { mode: "off", vars: {}, what: "no RETENTION_DAYS" },
+  { mode: "floor", vars: { RETENTION_DAYS: "29" }, what: "RETENTION_DAYS=29, under the floor" },
+];
 const READY_TIMEOUT = 90_000; // wrangler dev's first start on a cold CI machine
 const STEP_TIMEOUT = 180_000;
 
@@ -130,7 +137,8 @@ async function step(name, fn) {
 }
 
 // One smoke script against a brand new local server: empty database and bucket, own ports.
-async function smoke(script) {
+// `extraVars`: more --var for wrangler dev; `args`: more arguments for the script.
+async function smoke(script, extraVars = {}, args = []) {
   const state = mkdtempSync(join(tmpdir(), "party-invite-test-"));
   tempDirs.add(state);
   const [port, inspectorPort, spotifyPort, giphyPort] = [await freePort(), await freePort(), await freePort(), await freePort()];
@@ -164,6 +172,7 @@ async function smoke(script) {
       SPOTIFY_ACCOUNTS_URL: spotifyUrl,
       GIPHY_API_KEY: "test",
       GIPHY_API_URL: `${giphyUrl}/v1`,
+      ...extraVars,
     };
     const worker = launch(
       process.execPath,
@@ -174,7 +183,7 @@ async function smoke(script) {
       (await waitFor(`${spotifyUrl}/__added`, spotify, "The fake Spotify")) ||
       (await waitFor(`${giphyUrl}/v1/gifs/trending?api_key=test`, giphy, "The fake GIPHY")) ||
       (await waitFor(`${base}/api/parties/none`, worker, "wrangler dev"));
-    const ok = notReady ? false : await node(`scripts/${script}`, base, spotifyUrl);
+    const ok = notReady ? false : await node(`scripts/${script}`, base, spotifyUrl, ...args);
     if (notReady) console.error(notReady);
     if (!ok) console.error(`\n----- wrangler dev output -----\n${worker.log.trim()}\n----- end of wrangler dev output -----`);
     return ok;
@@ -206,7 +215,10 @@ await step("Type check (tsc)", () => node(tsc, "--noEmit"));
 await step("Syntax of public/app.js and public/i18n.js", async () => (await node("--check", "public/app.js")) && (await node("--check", "public/i18n.js")));
 await step("Translations (scripts/check-i18n.mjs)", () => node("scripts/check-i18n.mjs"));
 await step("Calendar file builder (scripts/test-ics.mjs)", () => node("scripts/test-ics.mjs"));
-for (const script of SMOKES) await step(`Smoke: scripts/${script} on a fresh local server`, () => smoke(script));
+await step("Housekeeping rules (scripts/test-housekeeping.mjs)", () => node("scripts/test-housekeeping.mjs"));
+for (const script of SMOKES.slice(0, -1)) await step(`Smoke: scripts/${script} on a fresh local server`, () => smoke(script));
+for (const { mode, vars, what } of SCHEDULED) await step(`Smoke: scripts/smoke-scheduled.mjs on a fresh local server (${what})`, () => smoke("smoke-scheduled.mjs", vars, [mode]));
+await step(`Smoke: scripts/${SMOKES.at(-1)} on a fresh local server`, () => smoke(SMOKES.at(-1))); // the limits script, last
 
 const failed = results.filter((r) => !r.ok);
 console.log("\n=== Summary ===");

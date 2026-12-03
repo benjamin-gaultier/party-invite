@@ -41,5 +41,10 @@
     ],
     "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "party-invite-photos-preview" }]
   },
+  // Nightly housekeeping (`scheduled` in src/index.ts), 03:17 UTC = 04:17 or 05:17 in Paris.
+  // It deletes expired technical rows. Old events are deleted only when RETENTION_DAYS is set
+  // (a "vars" entry here, or a Secret in the dashboard: a plain dashboard variable is removed by
+  // the next deploy). It is OFF by default. See "Housekeeping and retention" in README.md.
+  "triggers": { "crons": ["17 3 * * *"] },
   "observability": { "enabled": true }
 }

@@ -24,6 +24,10 @@ link previews in chat apps (the event's title, date, host and picture when the l
 
 "Qui apporte quoi ?": a shared list of things to bring, inside the event (hosts and guests add items, one person takes each: "Je m'en occupe"). See "Who brings what" below.
 
+"Confidentialité": a short privacy note at `/confidentialite`, linked from the bottom of the home page, the join screen, "Mes événements" and the event page. See "Privacy note" below.
+
+A nightly housekeeping (Cron Trigger) deletes expired technical rows; it can also delete old events, which is **off by default**. See "Housekeeping and retention" below.
+
 **Next:** polish.
 
 ## Languages
@@ -192,6 +196,78 @@ Checks: `npm run smoke:live` (every kind of write, the refusals, merged and remo
 `npm test` runs it on a database without the table), plus a few lines in the other smoke scripts
 (photos, the Spotify callback).
 
+## Privacy note ("Confidentialité")
+
+`/confidentialite` is a page of the app (`renderPrivacy` in `public/app.js`), served like every
+other app route: the static shell with the headers of `public/_headers`, generic link-preview tags.
+It says what is stored and why, what stays in the browser, who sees what, which other services are
+involved, how long things are kept and how to get data removed.
+
+- **Every sentence is a claim about the code.** Each paragraph has a `// CLAIM <name>: …` comment
+  right above it in `public/app.js` saying where it was checked (`grep -n CLAIM public/app.js`).
+  Change the code, change the sentence, in French and in both maps of `public/i18n.js`.
+  Three claims are about Cloudflare or Spotify rather than this code and are marked
+  `NOT IN THE CODE` (how Cloudflare keeps logs and backups, what Spotify does in its player), and
+  the Cloudflare Web Analytics sentence is conditional because the code only allows that script
+  (CSP), it doesn't load it: adjust them to what the Cloudflare account really does.
+- **How long events are kept** is not written in the page: it comes from `GET /api/config`
+  (`retentionDays`, `retentionGraceDays`), which reads `RETENTION_DAYS` with the same function as
+  the housekeeping. Off: "events stay until their creator deletes them". On: "deleted N days after
+  their date".
+- **Contact line**: only when the optional `CONTACT_EMAIL` variable holds an address (set it like
+  `RETENTION_DAYS`, see below). Without it nothing is shown. No address is written in the code.
+- No cookie banner: the site's only cookie is the 15-minute `spotify_state` one a host gets while
+  connecting Spotify.
+
+## Housekeeping and retention
+
+A Cron Trigger (`"triggers"` in `wrangler.jsonc`, every day at 03:17 UTC) runs `scheduled` →
+`housekeeping` in `src/index.ts`. `npx wrangler deploy` installs the trigger with the rest of the
+configuration: Workers Builds needs nothing extra. The rules themselves (which setting is accepted,
+which events are due, which pictures are orphans) are pure functions in `src/housekeeping.ts`.
+
+Each step stands alone (a missing table or a failure is noted and the next one still runs) and
+the run ends with one log line of counts, e.g.
+`housekeeping {"rateLimitRowsDeleted":12,"spotifyStatesDeleted":0,"retentionDays":"off","previewDays":365,"eventsOlderThanPreview":3,"orphanPicturesDeleted":0}`
+(dashboard → Workers → party-invite → Logs). No title, no name, no event id is logged.
+
+**Always on** (rows the routes already treat as expired):
+
+1. `rate_limits`: windows that ended over two hours ago, and calendar tickets past their two minutes.
+2. `spotify_states`: consent links older than 15 minutes.
+3. Comment pictures that no comment names 24 hours after their upload, for 10 events picked at
+   random each night (the per-guest cleanup at upload time stays as it was, after one hour).
+
+**Deleting old events: off by default.** Nothing is deleted unless `RETENTION_DAYS` is set.
+
+- **To switch it on**, set `RETENTION_DAYS` to a number of days, either as `"vars": { "RETENTION_DAYS": "365" }`
+  in `wrangler.jsonc`, or in the dashboard (Workers → party-invite → Settings → Variables and
+  Secrets) **as a Secret**: a plain-text dashboard variable is removed by the next deploy, because
+  `wrangler deploy` replaces the variables with those of `wrangler.jsonc` (secrets are kept).
+  A variable that disappears turns deletion off again; it never deletes anything.
+- **What it does**: an event whose date is more than N days in the past (Paris date) is deleted
+  completely, through `deleteEvent`, the same function as the creator's "Supprimer l'événement":
+  every file under `<event id>/` in R2 (album photos, thumbnails, comment pictures), then the
+  event's row and, by `ON DELETE CASCADE`, every row that belongs to it.
+- **Safety**:
+  - unset, empty, `0`, not a whole number, under **30** (the floor) or over 36500: off. A refused
+    value is said in the log (`retentionRefused`);
+  - events with no date or a date that isn't a real one are never deleted;
+  - an event created, or edited by a host, in the last 30 days is never deleted, whatever its
+    date (a wrong year typed today must not delete the event tonight);
+  - at most 20 events per run, oldest first (`moreEventsNextRun` in the log when there are more).
+- **Before switching it on**: while it is off, each run logs `eventsOlderThanPreview`, the number
+  of events a 365-day setting would delete.
+- The privacy page shows the setting by itself (see above).
+
+Not cleaned by this: files in R2 whose event no longer exists in the database (the housekeeping
+never deletes files on the strength of an event being absent), and album files without a row.
+
+Checks: `npm run test:housekeeping` (the rules, with dates), `npm run smoke:scheduled` (the real
+handler on a local server, fired through `wrangler dev`'s `/cdn-cgi/handler/scheduled`; rows and
+files are seeded and counted through its local explorer API). `npm test` runs the smoke three
+times: `RETENTION_DAYS=365`, unset, and `29`.
+
 ## Run locally
 
 ```sh
@@ -201,13 +277,15 @@ npm run dev            # http://localhost:8787
 npm run smoke          # in a second terminal: end-to-end API checks
 npm run smoke:live     # the cheap live poll (event revision)
 npm run smoke:limits   # rate limits; run it last (it uses up the quota for a minute)
+npm run smoke:scheduled -- http://localhost:8787 - on   # the nightly housekeeping; needs an empty local
+                       # database and `npx wrangler dev --var RETENTION_DAYS:365` (modes: on, off, floor)
 npm run typecheck
 ```
 
 ## Tests
 
 ```sh
-npm test               # everything below, about a minute; needs Node 22.18 or newer
+npm test               # everything below, about two minutes; needs Node 22.18 or newer
 ```
 
 `npm test` (`scripts/test-all.mjs`) runs, in this order, and lists the failed steps at the end
@@ -219,9 +297,10 @@ npm test               # everything below, about a minute; needs Node 22.18 or n
    each translation keeps its placeholders, HTML tags and edge spaces. Text that reaches `t()`
    through a variable (`RSVP_LABELS`, `CARDS`…) is not seen by the first rule. An exception
    made on purpose goes in `ALLOWED` in `scripts/check-i18n.mjs`.
-3. The calendar file builder (`npm run test:ics`, unit checks of `src/ics.ts`).
-4. The five smoke scripts (`smoke`, `smoke-spotify`, `smoke-photos`, `smoke-live`, then
-   `smoke-limits`), each against its own `wrangler dev` with an empty database (migrations
+3. The calendar file builder (`npm run test:ics`, unit checks of `src/ics.ts`) and the rules of
+   the nightly housekeeping (`npm run test:housekeeping`, unit checks of `src/housekeeping.ts`).
+4. The smoke scripts (`smoke`, `smoke-spotify`, `smoke-photos`, `smoke-live`, `smoke-scheduled`
+   three times, see "Housekeeping and retention", then `smoke-limits`), each against its own `wrangler dev` with an empty database (migrations
    applied; for `smoke-live` the `event_revs` table is dropped again, to check that the Worker
    creates it itself, as it must in production), plus the fake Spotify and GIPHY. A server per script because rate limits are counted per IP and every
    local request has the same one: sharing a server, one script would use up the next one's quota.
@@ -289,7 +368,8 @@ and `npm run smoke`.
   10 new events and 30 joins per IP, 20 GIF/Spotify searches, 20 comment pictures, 20 calendar files and 30 things added to the "who brings what" list per guest;
   80 calls to GIPHY per hour for the whole site. IPs are hashed, old counters are deleted.
   Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
-  Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload).
+  Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload),
+  or after a day by the nightly housekeeping.
   The Worker creates `rate_limits` and `removed_guests` itself if migration 0012 isn't applied yet.
   Rate-limit counters don't touch the event's revision (see "Live updates").
 - **"Who brings what" list**: 100 items per event, 80 characters per item, 30 additions per guest
@@ -367,7 +447,8 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | POST | `/api/parties/:id/items` | guest | "Who brings what": add `{text}` (1–80 characters) → `{items}`. 409 when the list has 100 items, 429 over 30 a minute |
 | PUT | `/api/parties/:id/items/:itemId/claim` | guest | `{claimed: true}` take a free item (409 when someone else has it), `{claimed: false}` release it (your own claim, or any for a host) → `{items}` |
 | DELETE | `/api/parties/:id/items/:itemId` | adder or host | The adder while nobody else has claimed it, a host always → `{items}` |
-| DELETE | `/api/parties/:id` | creator | Delete the event for everyone |
+| DELETE | `/api/parties/:id` | creator | Delete the event for everyone: its files in R2, then every row |
+| GET | `/api/config` | none | `{retentionDays, retentionGraceDays, contactEmail}` for the privacy page (`retentionDays` 0 = no automatic deletion) |
 | GET | `/api/parties/:id/background?v=` | none | The event's background picture |
 | GET | `/e/:id` | none | Not an API: the app's HTML with the event's link-preview tags (see "Link previews") |
 | PUT | `/api/parties/:id/background` | host | Raw JPEG/PNG/WebP body (≤ 1 MB) → full event |
@@ -392,7 +473,7 @@ Files live in R2 (binding `PHOTOS`) under `<event id>/<photo id>` and `<event id
 table `photos` (migration 0009) says who posted what, and `events.photos_party_day` holds the
 setting. Images are served by `GET /api/parties/:id/photos/:photoId[?thumb=1|?download=1]`
 without the guest token (like the background picture: both ids are random). Removing a guest
-or deleting the event also deletes their files; merging a duplicate moves their photos.
+or deleting the event also deletes their files (album photos and comment pictures); merging a duplicate moves their photos.
 Limits: 2 MB per photo, 100 photos per guest per hour, 1000 per event.
 
 Setup (once): enable R2 in the Cloudflare dashboard (R2 Object Storage, free tier covers 10 GB),

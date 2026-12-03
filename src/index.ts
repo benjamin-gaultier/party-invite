@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { buildIcs, icsFileName } from "./ics";
+import { RETENTION_BATCH, RETENTION_GRACE_DAYS, RETENTION_PREVIEW_DAYS, commentImageIds, daysBefore, eventIsDue, orphanCommentImages, retentionSetting } from "./housekeeping";
 
 type Env = {
   DB: D1Database;
@@ -17,6 +18,11 @@ type Env = {
   GIPHY_API_URL?: string;
   // R2 bucket for the photo album. Without it (or before migration 0009) the album is off.
   PHOTOS?: R2Bucket;
+  // Automatic deletion of old events, in days after the event's date. Unset, empty, 0 or anything
+  // retentionSetting (src/housekeeping.ts) refuses = OFF. See `housekeeping` below.
+  RETENTION_DAYS?: string | number;
+  // Optional contact address shown on the privacy page. Nothing is shown without it.
+  CONTACT_EMAIL?: string;
 };
 type App = { Bindings: Env };
 
@@ -670,6 +676,9 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   const intoId = c.req.query("into");
   if (!intoId) {
     const files = await photoKeys(db, event.id, "guest_id = ?", dup.id);
+    // Their comments go with them (cascade), so the pictures those comments carry must go too.
+    const { results: withPictures } = await db.prepare("SELECT body FROM comments WHERE guest_id = ? AND event_id = ? AND body LIKE '%[img:%'").bind(dup.id, event.id).all<{ body: string }>();
+    files.push(...withPictures.flatMap((r) => commentImageIds(r.body)).map((id) => commentImageKey(event.id, id)));
     const stmts = [];
     // Remember their tokens so the same browser can't simply join again.
     stmts.push(db.prepare(REMOVED_GUESTS_DDL));
@@ -679,7 +688,15 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
     }
     stmts.push(db.prepare("DELETE FROM guests WHERE id = ?").bind(dup.id)); // the rest cascades
     await db.batch(stmts);
-    if (files.length && c.env.PHOTOS) c.executionCtx.waitUntil(c.env.PHOTOS.delete(files));
+    if (c.env.PHOTOS) {
+      const bucket = c.env.PHOTOS;
+      const deleteFiles = async () => {
+        // Plus the pictures they uploaded and never put in a comment.
+        files.push(...(await listCommentImages(bucket, event.id)).filter((o) => o.guest === dup.id).map((o) => o.key));
+        for (let i = 0; i < files.length; i += 1000) await bucket.delete(files.slice(i, i + 1000));
+      };
+      c.executionCtx.waitUntil(deleteFiles().catch((err) => console.error("removed guest's files", err)));
+    }
     return c.json(await fullEvent(c.env, event, me));
   }
   if (intoId === dup.id) throw new HttpError(400, "Choisissez un autre invité", "Pick a different guest", "Başka bir davetli seçin");
@@ -885,15 +902,23 @@ app.patch("/parties/:id", async (c) => {
   return c.json(await fullEvent(c.env, next, me));
 });
 
-// The owner (creator) deletes the event for everyone; co-hosts can't. Guests, comments, background,
-// Spotify link and song history go with it (ON DELETE CASCADE).
+// Deletes an event completely: its files in R2 (album photos, their thumbnails, comment pictures:
+// everything under "<event id>/"), then its row, which takes every other row with it (ON DELETE
+// CASCADE: guests, comments, reactions, songs, Spotify link and consent states, background picture,
+// album list, guest aliases, removed-guest markers, "who brings what" items, revision).
+// The ONE way an event is deleted: the owner's button and the nightly retention both come here.
+// Files first: if that fails the event is still there, and deleting it can simply be tried again.
+async function deleteEvent(env: Env, eventId: string) {
+  if (env.PHOTOS) await deletePrefix(env.PHOTOS, `${eventId}/`);
+  await env.DB.prepare("DELETE FROM events WHERE id = ?").bind(eventId).run();
+}
+
+// The owner (creator) deletes the event for everyone; co-hosts can't.
 app.delete("/parties/:id", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   if (me.id !== (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Seul le créateur de l'événement peut le supprimer", "Only the event's creator can delete it", "Etkinliği yalnızca onu oluşturan kişi silebilir");
-  await c.env.DB.prepare("DELETE FROM events WHERE id = ?").bind(event.id).run();
-  // The photo files aren't in D1, so they don't cascade: remove everything under the event's prefix.
-  if (c.env.PHOTOS) c.executionCtx.waitUntil(deletePrefix(c.env.PHOTOS, `${event.id}/`));
+  await deleteEvent(c.env, event.id);
   return c.json({ deleted: true });
 });
 
@@ -1472,8 +1497,24 @@ const COMMENT_IMAGE_TYPES = ["image/jpeg", "image/webp", "image/gif"];
 const COMMENT_IMAGE_MAX_BYTES = { "image/gif": 4_000_000, default: 2_000_000 };
 const commentImageKey = (eventId: string, id: string) => `${eventId}/c/${id}`;
 
-function commentImageIds(body: string): string[] {
-  return [...body.matchAll(/^\[img:([A-Za-z0-9_-]{8,40}):\d+x\d+\]$/gm)].map((m) => m[1]);
+// Every comment picture of an event: its key, who uploaded it, when (ms).
+async function listCommentImages(bucket: R2Bucket, eventId: string) {
+  const all: { key: string; guest: string | undefined; uploaded: number }[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: `${eventId}/c/`, cursor, limit: 1000, include: ["customMetadata"] });
+    for (const o of page.objects) all.push({ key: o.key, guest: o.customMetadata?.guest, uploaded: o.uploaded.getTime() });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return all;
+}
+
+// Among these pictures, the ones uploaded more than `graceMs` ago that no comment of the event names.
+async function unusedCommentImages(db: D1Database, eventId: string, objects: { key: string; uploaded: number }[], graceMs: number): Promise<string[]> {
+  const nowMs = Date.now();
+  if (!objects.some((o) => o.uploaded < nowMs - graceMs)) return [];
+  const { results } = await db.prepare("SELECT body FROM comments WHERE event_id = ? AND body LIKE '%[img:%'").bind(eventId).all<{ body: string }>();
+  return orphanCommentImages(objects, results.map((r) => r.body), nowMs, graceMs);
 }
 
 // Each file remembers who uploaded it (customMetadata.guest). A comment may only carry
@@ -1503,29 +1544,19 @@ async function deleteCommentImages(env: Env, eventId: string, ids: string[], aut
 
 const COMMENT_IMAGES_PER_HOUR = 60; // per guest
 const COMMENT_IMAGES_PER_EVENT = 3000;
+const COMMENT_IMAGE_GRACE_MS = 3_600_000; // a picture uploaded this long ago and still in no comment is an orphan
 
 // Enforces the limits above, and cleans up this guest's pictures that never made it into
 // a comment (uploaded over an hour ago, named by no comment).
 async function checkCommentImageQuota(c: Context<App>, bucket: R2Bucket, eventId: string, guestId: string) {
-  let total = 0;
-  const mine: { key: string; uploaded: number }[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: `${eventId}/c/`, cursor, limit: 1000, include: ["customMetadata"] });
-    total += page.objects.length;
-    for (const o of page.objects) if (o.customMetadata?.guest === guestId) mine.push({ key: o.key, uploaded: o.uploaded.getTime() });
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  const hourAgo = Date.now() - 3_600_000;
-  const old = mine.filter((o) => o.uploaded < hourAgo);
-  if (old.length) {
-    const { results } = await c.env.DB.prepare("SELECT body FROM comments WHERE event_id = ? AND body LIKE '%[img:%'").bind(eventId).all<{ body: string }>();
-    const used = new Set(results.flatMap((r) => commentImageIds(r.body)));
-    const orphans = old.map((o) => o.key).filter((key) => !used.has(key.slice(key.lastIndexOf("/") + 1)));
-    if (orphans.length) c.executionCtx.waitUntil(bucket.delete(orphans));
-    total -= orphans.length;
-  }
-  if (mine.length - old.length >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit", "Çok fazla görsel oldu! Biraz sonra tekrar deneyin");
+  const all = await listCommentImages(bucket, eventId);
+  let total = all.length;
+  const mine = all.filter((o) => o.guest === guestId);
+  const recent = mine.filter((o) => o.uploaded >= Date.now() - COMMENT_IMAGE_GRACE_MS).length;
+  const orphans = await unusedCommentImages(c.env.DB, eventId, mine, COMMENT_IMAGE_GRACE_MS);
+  if (orphans.length) c.executionCtx.waitUntil(bucket.delete(orphans));
+  total -= orphans.length;
+  if (recent >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit", "Çok fazla görsel oldu! Biraz sonra tekrar deneyin");
   if (total >= COMMENT_IMAGES_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'images", "This event has reached the maximum number of images", "Bu etkinlik en fazla görsel sayısına ulaştı");
 }
 
@@ -1962,6 +1993,22 @@ app.get("/parties/:id/calendar.ics", async (c) => {
   });
 });
 
+// ---------- site settings the pages need ----------
+// Public, nothing secret: what the privacy page says about how long events are kept comes from
+// here, so the page states exactly what the nightly housekeeping does (same retentionSetting).
+app.get("/config", (c) => {
+  const contact = typeof c.env.CONTACT_EMAIL === "string" ? c.env.CONTACT_EMAIL.trim() : "";
+  return c.json(
+    {
+      retentionDays: retentionSetting(c.env.RETENTION_DAYS).days, // 0 = events are kept until their creator deletes them
+      retentionGraceDays: RETENTION_GRACE_DAYS,
+      contactEmail: contact.length <= 100 && /^[^\s@<>"'&]+@[^\s@<>"'&]+\.[^\s@<>"'&]+$/.test(contact) ? contact : "",
+    },
+    200,
+    { "Cache-Control": "public, max-age=300" },
+  );
+});
+
 app.notFound((c) => c.json({ error: say(c, "Introuvable", "Not found", "Bulunamadı") }, 404));
 
 app.onError((err, c) => {
@@ -2091,7 +2138,123 @@ async function eventPage(req: Request, env: Env, id: string): Promise<Response> 
   return new Response(req.method === "HEAD" ? null : res.body, { status: 200, headers });
 }
 
+// ---------- nightly housekeeping (Cron Trigger, see "triggers" in wrangler.jsonc) ----------
+// 1. Always: rows that are expired by the rules the routes already apply (old rate-limit windows,
+//    used-up or expired calendar tickets, Spotify consent states older than 15 minutes).
+// 2. Event retention, only when RETENTION_DAYS is set: events whose date is more than that many
+//    days in the past are deleted with deleteEvent, the owner's "delete the event". While it is
+//    off, the run only counts what RETENTION_PREVIEW_DAYS would delete.
+// 3. Always: comment pictures that no comment names a day after their upload, for a few events
+//    picked at random each night (the same rule as checkCommentImageQuota, with a longer wait).
+// Every step stands alone: a missing table or a failure is noted and the next step still runs.
+// The log line holds counts only: no title, no name, no event id (an event's id is its link).
+
+const ORPHAN_SWEEP_EVENTS = 10; // events whose comment pictures are checked per run
+const ORPHAN_SWEEP_GRACE_MS = 24 * 3_600_000;
+
+type HousekeepingReport = Record<string, number | string>;
+
+const sqlTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " "); // as D1's datetime('now')
+
+// The events eventIsDue would accept, oldest first. `days` must come from retentionSetting.
+const DUE_WHERE = "date(date) IS date AND date < ?1 AND updated_at < ?2";
+function dueBindings(days: number, nowMs: number): [string, string] | null {
+  const before = daysBefore(todayInParis(), days);
+  return before ? [before, sqlTime(nowMs - RETENTION_GRACE_DAYS * 86_400_000)] : null;
+}
+
+async function deleteOldEvents(env: Env, days: number, nowMs: number, report: HousekeepingReport) {
+  const bind = dueBindings(days, nowMs);
+  if (!bind) return;
+  const { results } = await env.DB.prepare(`SELECT id, date, updated_at FROM events WHERE ${DUE_WHERE} ORDER BY date, id LIMIT ?3`)
+    .bind(...bind, RETENTION_BATCH)
+    .all<{ id: string; date: string; updated_at: string }>();
+  const today = todayInParis();
+  let deleted = 0;
+  let failed = 0;
+  for (const event of results) {
+    if (!eventIsDue(event, days, today, nowMs)) continue; // the rule itself has the last word
+    try {
+      await deleteEvent(env, event.id);
+      deleted++;
+    } catch (err) {
+      failed++;
+      console.error("housekeeping: an event could not be deleted", String(err));
+    }
+  }
+  report.eventsDeleted = deleted;
+  if (failed) report.eventsFailed = failed;
+  if (results.length === RETENTION_BATCH) report.moreEventsNextRun = "yes";
+}
+
+async function sweepCommentImages(env: Env, report: HousekeepingReport) {
+  const bucket = env.PHOTOS;
+  if (!bucket) return;
+  const { results } = await env.DB.prepare("SELECT id FROM events ORDER BY random() LIMIT ?").bind(ORPHAN_SWEEP_EVENTS).all<{ id: string }>();
+  let removed = 0;
+  for (const { id } of results) {
+    const orphans = await unusedCommentImages(env.DB, id, await listCommentImages(bucket, id), ORPHAN_SWEEP_GRACE_MS);
+    for (let i = 0; i < orphans.length; i += 1000) await bucket.delete(orphans.slice(i, i + 1000));
+    removed += orphans.length;
+  }
+  report.orphanPicturesDeleted = removed;
+}
+
+async function housekeeping(env: Env): Promise<HousekeepingReport> {
+  const nowMs = Date.now();
+  const nowS = Math.floor(nowMs / 1000);
+  const report: HousekeepingReport = {};
+  const step = async (name: string, run: () => Promise<void>) => {
+    try {
+      await run();
+    } catch (err) {
+      const text = String(err);
+      report[name] = text.includes("no such table") ? "no table" : "failed";
+      if (!text.includes("no such table")) console.error(`housekeeping: ${name} failed`, text);
+    }
+  };
+
+  // Rate-limit windows that ended over two hours ago (as throttle does now and then), and
+  // calendar tickets past their time (calendar.ics refuses them from that second on).
+  await step("rateLimitRowsDeleted", async () => {
+    const res = await env.DB.prepare("DELETE FROM rate_limits WHERE bucket < ?1 OR (key LIKE 'ics:%' AND bucket < ?2)").bind(nowS - 7200, nowS).run();
+    report.rateLimitRowsDeleted = res.meta.changes ?? 0;
+  });
+  // Spotify consent links: the callback refuses a state older than 15 minutes.
+  await step("spotifyStatesDeleted", async () => {
+    const res = await env.DB.prepare("DELETE FROM spotify_states WHERE created_at < ?").bind(nowS - 900).run();
+    report.spotifyStatesDeleted = res.meta.changes ?? 0;
+  });
+
+  const retention = retentionSetting(env.RETENTION_DAYS);
+  report.retentionDays = retention.days || "off";
+  if (retention.refused) {
+    report.retentionRefused = retention.refused;
+    console.warn(`housekeeping: RETENTION_DAYS is refused (${retention.refused}); automatic deletion of events stays off`);
+  }
+  if (retention.days) await step("eventsDeleted", () => deleteOldEvents(env, retention.days, nowMs, report));
+  else {
+    // Off: only say how many events a year's retention would delete, so the effect is known before it is switched on.
+    await step("eventsOlderThanPreview", async () => {
+      const bind = dueBindings(RETENTION_PREVIEW_DAYS, nowMs);
+      if (!bind) return;
+      const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${DUE_WHERE}`).bind(...bind).first<{ n: number }>();
+      report.previewDays = RETENTION_PREVIEW_DAYS;
+      report.eventsOlderThanPreview = row?.n ?? 0;
+    });
+  }
+
+  await step("orphanPicturesDeleted", () => sweepCommentImages(env, report));
+
+  console.log("housekeeping", JSON.stringify(report));
+  return report;
+}
+
 export default {
+  // The Cron Trigger. Awaited, so the run counts as failed in the dashboard when it throws.
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await housekeeping(env);
+  },
   fetch(req: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
     const path = new URL(req.url).pathname;
     if (path.startsWith("/api/")) return app.fetch(req, env, ctx);
