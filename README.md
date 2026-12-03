@@ -52,6 +52,7 @@ npm install
 npm run db:migrate:local
 npm run dev            # http://localhost:8787
 npm run smoke          # in a second terminal: end-to-end API checks
+npm run smoke:limits   # rate limits; run it last (it uses up the quota for a minute)
 npm run typecheck
 ```
 
@@ -107,15 +108,17 @@ and `npm run smoke`.
 
 ## Safety limits
 
-- **Rate limits** (Cloudflare rate limiting bindings, `ratelimits` in `wrangler.jsonc`), per minute:
-  10 new events and 30 joins per IP, 20 GIF/Spotify searches and 20 comment pictures per guest.
+- **Rate limits** (counters in the `rate_limits` table, see `RATES` in `src/index.ts`), per minute:
+  10 new events and 30 joins per IP, 20 GIF/Spotify searches and 20 comment pictures per guest;
+  80 calls to GIPHY per hour for the whole site. IPs are hashed, old counters are deleted.
   Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
   Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload).
+  The Worker creates `rate_limits` and `removed_guests` itself if migration 0012 isn't applied yet.
 - **Comment pictures belong to their uploader**: a comment can only carry pictures its author
   uploaded, so naming someone else's picture can't get it deleted.
 - **The creator stays in charge**: co-hosts have the same powers except that they can't demote
   or remove the creator (`isOwner`, the oldest host) and can't delete the event.
-- **Removed guests**: their token hashes go to `removed_guests` (migration 0012), so the same
+- **Removed guests**: their token hashes go to `removed_guests`, so the same
   browser can't join again and sees "you were removed". A browser with no memory of the event
   (private window, other phone) can still join with the link; only the after-party closing stops that.
 - **Spotify**: the consent link only works in the browser that asked for it (a short-lived
@@ -123,7 +126,7 @@ and `npm run smoke`.
   `SPOTIFY_CLIENT_SECRET`; changing that secret means hosts reconnect).
 - **Headers**: pages get a Content-Security-Policy and friends from `public/_headers`; API
   responses get `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and HSTS from the Worker.
-  A new external script, font or frame host must be added to the CSP there.
+  A new external script, font or frame host must be added to the CSP there (Cloudflare Web Analytics is allowed).
 - **Background picture**: its version number only goes up (stored negative while there is no
   picture), so a URL browsers cached for a year is never reused for another picture.
 

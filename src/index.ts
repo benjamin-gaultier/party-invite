@@ -16,11 +16,6 @@ type Env = {
   GIPHY_API_URL?: string;
   // R2 bucket for the photo album. Without it (or before migration 0009) the album is off.
   PHOTOS?: R2Bucket;
-  // Rate limiters (wrangler.jsonc "ratelimits"). Without them nothing is throttled.
-  RL_CREATE?: RateLimit; // new events, per IP
-  RL_JOIN?: RateLimit; // joining, per IP
-  RL_SEARCH?: RateLimit; // GIF and Spotify searches, per guest
-  RL_UPLOAD?: RateLimit; // pictures in comments, per guest
 };
 type App = { Bindings: Env };
 
@@ -133,11 +128,44 @@ function urlStr(value: unknown, field: string): string {
   return url.toString();
 }
 
-// Per-minute throttle. `key` is an IP for anonymous calls, a guest id otherwise.
-async function throttle(limiter: RateLimit | undefined, key: string) {
-  if (!limiter) return;
-  const { success } = await limiter.limit({ key });
-  if (!success) throw new HttpError(429, "Trop de demandes d'un coup. Réessayez dans une minute.", "Too many requests at once. Try again in a minute.");
+// Tables the Worker creates itself the first time it needs them, so these safety features
+// don't depend on a migration having been applied (migration 0012 creates the same tables).
+const RATE_LIMITS_DDL =
+  "CREATE TABLE IF NOT EXISTS rate_limits (key TEXT NOT NULL, bucket INTEGER NOT NULL, count INTEGER NOT NULL, PRIMARY KEY (key, bucket))";
+const REMOVED_GUESTS_DDL =
+  "CREATE TABLE IF NOT EXISTS removed_guests (token_hash TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, created_at TEXT NOT NULL DEFAULT (datetime('now')))";
+
+// What may happen how often: [max, per seconds]. "who" is an IP for anonymous calls, a guest id otherwise.
+const RATES = {
+  create: [10, 60], // new events, per IP
+  join: [30, 60], // joining, per IP
+  search: [20, 60], // GIF and Spotify searches, per guest
+  upload: [20, 60], // pictures in comments, per guest
+  giphy: [80, 3600], // calls to GIPHY for the whole site (its free key allows about 100 an hour)
+} as const;
+
+// Counts this call in a fixed time window (table rate_limits) and refuses it over the limit.
+async function throttle(c: Context<App>, what: keyof typeof RATES, who: string, message = "Trop de demandes d'un coup. Réessayez dans une minute.") {
+  const [max, seconds] = RATES[what];
+  const db = c.env.DB;
+  const bucket = Math.floor(Date.now() / 1000 / seconds) * seconds; // start of the window, unix seconds
+  const key = `${what}:${(await sha256(who)).slice(0, 32)}`; // hashed: no IP address is stored
+  const count = () =>
+    db
+      .prepare("INSERT INTO rate_limits (key, bucket, count) VALUES (?, ?, 1) ON CONFLICT (key, bucket) DO UPDATE SET count = count + 1 RETURNING count")
+      .bind(key, bucket)
+      .first<{ count: number }>();
+  let row: { count: number } | null;
+  try {
+    row = await count();
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+    await db.prepare(RATE_LIMITS_DDL).run();
+    row = await count();
+  }
+  // Now and then, forget windows that ended over two hours ago.
+  if (row?.count === 1 && Math.random() < 0.05) c.executionCtx.waitUntil(db.prepare("DELETE FROM rate_limits WHERE bucket < ?").bind(bucket - 7200).run());
+  if ((row?.count ?? 0) > max) throw new HttpError(429, message);
 }
 const clientIp = (c: Context<App>) => c.req.header("CF-Connecting-IP") || "local";
 
@@ -167,7 +195,7 @@ async function tokenHash(c: Context<App>): Promise<string | null> {
   return token ? sha256(token) : null;
 }
 
-// Did a host remove the guest this token belonged to? (migration 0012)
+// Did a host remove the guest this token belonged to?
 async function wasRemoved(c: Context<App>, eventId: string): Promise<boolean> {
   const hash = await tokenHash(c);
   if (!hash) return false;
@@ -382,7 +410,7 @@ app.use("*", async (c, next) => {
 
 // Host creates an event and becomes its first guest.
 app.post("/parties", async (c) => {
-  await throttle(c.env.RL_CREATE, clientIp(c));
+  await throttle(c, "create", clientIp(c));
   const b = await body(c);
   const event: EventRow = {
     id: randomId(),
@@ -476,12 +504,11 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   if (!intoId) {
     const files = await photoKeys(db, event.id, "guest_id = ?", dup.id);
     const stmts = [];
-    // Remember their tokens so the same browser can't simply join again (migration 0012).
-    if (await hasTable(db, "removed_guests")) {
-      stmts.push(db.prepare("INSERT OR IGNORE INTO removed_guests (token_hash, event_id) SELECT token_hash, event_id FROM guests WHERE id = ?").bind(dup.id));
-      if (await hasAliases(db)) {
-        stmts.push(db.prepare("INSERT OR IGNORE INTO removed_guests (token_hash, event_id) SELECT token_hash, ?1 FROM guest_aliases WHERE guest_id = ?2").bind(event.id, dup.id));
-      }
+    // Remember their tokens so the same browser can't simply join again.
+    stmts.push(db.prepare(REMOVED_GUESTS_DDL));
+    stmts.push(db.prepare("INSERT OR IGNORE INTO removed_guests (token_hash, event_id) SELECT token_hash, event_id FROM guests WHERE id = ?").bind(dup.id));
+    if (await hasAliases(db)) {
+      stmts.push(db.prepare("INSERT OR IGNORE INTO removed_guests (token_hash, event_id) SELECT token_hash, ?1 FROM guest_aliases WHERE guest_id = ?2").bind(event.id, dup.id));
     }
     stmts.push(db.prepare("DELETE FROM guests WHERE id = ?").bind(dup.id)); // the rest cascades
     await db.batch(stmts);
@@ -544,7 +571,7 @@ function joinClosed(event: EventRow, now = new Date()): boolean {
 app.post("/parties/:id/join", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.", "This party is over: only guests who already joined can open this page.");
-  await throttle(c.env.RL_JOIN, clientIp(c));
+  await throttle(c, "join", clientIp(c));
   if (await wasRemoved(c, event.id)) throw new HttpError(403, "L'organisateur vous a retiré de cet événement.", "The organizer removed you from this event.");
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM guests WHERE event_id = ?").bind(event.id).first<{ n: number }>();
   if ((count?.n ?? 0) >= GUESTS_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'invités.", "This event has reached the maximum number of guests.");
@@ -765,7 +792,7 @@ app.get("/parties/:id/gifs", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   if (!c.env.GIPHY_API_KEY) throw new HttpError(503, "Les GIFs ne sont pas activés", "GIFs aren't enabled");
-  await throttle(c.env.RL_SEARCH, me.id);
+  await throttle(c, "search", me.id);
   const q = (c.req.query("q") || "").trim().slice(0, 50);
   const base = c.env.GIPHY_API_URL || "https://api.giphy.com/v1";
   const params = new URLSearchParams({ api_key: c.env.GIPHY_API_KEY, limit: "24", rating: "pg-13", lang: "fr" });
@@ -777,6 +804,7 @@ app.get("/parties/:id/gifs", async (c) => {
   const cacheKey = new Request(`https://gif-cache.internal/${q ? "search" : "trending"}?q=${encodeURIComponent(q.toLowerCase())}`);
   let res = cache ? await cache.match(cacheKey) : undefined;
   if (!res) {
+    await throttle(c, "giphy", "site", "Trop de recherches de GIFs pour le moment. Réessayez un peu plus tard.");
     const upstream = await fetch(url);
     if (!upstream.ok) throw new HttpError(502, "La recherche de GIFs ne répond pas, réessayez plus tard", "GIF search isn't responding, try again later");
     const data = (await upstream.json()) as { data?: any[] };
@@ -1189,7 +1217,7 @@ app.post("/parties/:id/comment-images", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   const bucket = requireBucket(c.env);
-  await throttle(c.env.RL_UPLOAD, me.id);
+  await throttle(c, "upload", me.id);
   await checkCommentImageQuota(c, bucket, event.id, me.id);
   const mime = (c.req.header("Content-Type") ?? "").split(";")[0].trim();
   if (!COMMENT_IMAGE_TYPES.includes(mime)) throw new HttpError(415, "Format non pris en charge (photo ou GIF)", "Unsupported format (photo or GIF)");
@@ -1515,7 +1543,7 @@ app.delete("/parties/:id/spotify", async (c) => {
 app.get("/parties/:id/spotify/search", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  await throttle(c.env.RL_SEARCH, me.id);
+  await throttle(c, "search", me.id);
   const q = str(c.req.query("q"), "q", 100, true);
   const link = await requireLink(c, event.id);
   const res = await spotifyCall(c.env, link, `/search?${new URLSearchParams({ q, type: "track", limit: "10", market: "FR" })}`);

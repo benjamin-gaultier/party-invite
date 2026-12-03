@@ -27,13 +27,6 @@
   ],
   // Photo album files (see migration 0009). The bucket must exist before deploying.
   "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "party-invite-photos" }],
-  // Per-minute throttles (see throttle() in src/index.ts). The key is an IP or a guest id.
-  "ratelimits": [
-    { "name": "RL_CREATE", "namespace_id": "1001", "simple": { "limit": 10, "period": 60 } },
-    { "name": "RL_JOIN", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } },
-    { "name": "RL_SEARCH", "namespace_id": "1003", "simple": { "limit": 20, "period": 60 } },
-    { "name": "RL_UPLOAD", "namespace_id": "1004", "simple": { "limit": 20, "period": 60 } }
-  ],
   // Preview deployments (Workers Builds on non-main branches, `wrangler preview`)
   // use their own database so they never touch production data.
   "previews": {
