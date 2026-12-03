@@ -1,22 +1,22 @@
 // Party Invite frontend: no framework, no build step.
 // Routes: "/" (create an event), "/mes-evenements" (hosted + joined events) and "/e/:id" (an event).
 
-import { EN } from "./i18n.js";
+import { EN, TR } from "./i18n.js";
 
 const app = document.getElementById("app");
 const STORE_KEY = "party-invite:v1";
 
 // ---------- language ----------
-// French or English. The FR / EN switch (saved in this browser) wins; otherwise the first
-// French or English entry in the browser's languages decides, English when there is neither.
-// The French text stays in the code; t() swaps in the English from i18n.js (keyed by the French).
+// French, English or Turkish. The FR / EN / TR switch (saved in this browser) wins; otherwise the
+// first French, English or Turkish entry in the browser's languages decides, English when there is none.
+// The French text stays in the code; t() swaps in the English or Turkish from i18n.js (keyed by the French).
 
 const LANG_KEY = "party-invite:lang";
 
 function savedLang() {
   try {
     const v = localStorage.getItem(LANG_KEY);
-    return v === "fr" || v === "en" ? v : null;
+    return v === "fr" || v === "en" || v === "tr" ? v : null;
   } catch {
     return null;
   }
@@ -28,6 +28,7 @@ function browserLang() {
     const code = String(l).toLowerCase();
     if (code.startsWith("fr")) return "fr";
     if (code.startsWith("en")) return "en";
+    if (code === "tr" || code.startsWith("tr-")) return "tr";
   }
   return "en";
 }
@@ -35,27 +36,33 @@ function browserLang() {
 let LANG = savedLang() || browserLang();
 document.documentElement.lang = LANG;
 
-// French text missing from i18n.js (English mode only), to spot forgotten strings from the console.
+// French text missing from i18n.js (English mode / Turkish mode only), to spot forgotten strings from the console.
 const missingEn = new Set();
 globalThis.__missingEn = missingEn;
+const missingTr = new Set();
+globalThis.__missingTr = missingTr;
 
-// t("Bonjour {name}", { name }) → the English when the app is in English, else the French.
+// t("Bonjour {name}", { name }) → the English or Turkish when the app is in that language, else the French.
 function t(fr, vars) {
   let s = fr;
   if (LANG === "en") {
     if (Object.hasOwn(EN, fr)) s = EN[fr];
     else missingEn.add(fr);
+  } else if (LANG === "tr") {
+    if (Object.hasOwn(TR, fr)) s = TR[fr];
+    else missingTr.add(fr);
   }
   return vars ? s.replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m)) : s;
 }
 
 // Singular or plural ("{n}" is the count): French uses the plural from 2, English for anything but 1.
+// Turkish keeps the noun singular after a number ("3 fotoğraf"), so it always takes the `one` text.
 function tn(n, one, many, vars) {
-  const plural = LANG === "en" ? n !== 1 : n > 1;
+  const plural = LANG === "tr" ? false : LANG === "en" ? n !== 1 : n > 1;
   return t(plural ? many : one, { n, ...vars });
 }
 
-const locale = () => (LANG === "en" ? "en-GB" : "fr-FR");
+const locale = () => (LANG === "en" ? "en-GB" : LANG === "tr" ? "tr-TR" : "fr-FR");
 
 function setLang(lang) {
   if (lang === LANG) return;
@@ -76,11 +83,11 @@ function setLang(lang) {
   } else route();
 }
 
-// The small FR / EN switch shown in the top bar of every page.
+// The small FR / EN / TR switch shown in the top bar of every page.
 function langSwitch() {
   const btn = (lang, label, name) =>
     `<button type="button" data-lang="${lang}" lang="${lang}" aria-pressed="${LANG === lang}" aria-label="${name}" title="${name}">${label}</button>`;
-  return `<span class="lang-switch" role="group" aria-label="${esc(t("Langue"))}">${btn("fr", "FR", "Français")}${btn("en", "EN", "English")}</span>`;
+  return `<span class="lang-switch" role="group" aria-label="${esc(t("Langue"))}">${btn("fr", "FR", "Français")}${btn("en", "EN", "English")}${btn("tr", "TR", "Türkçe")}</span>`;
 }
 
 document.addEventListener("click", (ev) => {
@@ -1060,13 +1067,14 @@ function renderJoin(eventId, preview) {
   applyColor(preview.color);
   document.title = `${preview.title} · Party Invite`;
   const store = loadStore();
-  const hosts = preview.hostName || "";
+  // The server joins co-hosts' names with " et ", whatever the language.
+  const hosts = (preview.hostName || "").replaceAll(" et ", t(" et "));
   app.innerHTML = `
     <nav class="topbar lang-only">${langSwitch()}</nav>
     ${eventHero(
       eventId,
       preview,
-      `<p class="hero-invite">${icon("mail")} ${hosts ? (hosts.includes(" et ") ? t("{name} vous invitent à", { name: esc(hosts) }) : t("{name} vous invite à", { name: esc(hosts) })) : t("Vous êtes invité·e à")}</p>`,
+      `<p class="hero-invite">${icon("mail")} ${hosts ? (hosts.includes(t(" et ")) ? t("{name} vous invitent à", { name: esc(hosts) }) : t("{name} vous invite à", { name: esc(hosts) })) : t("Vous êtes invité·e à")}</p>`,
     )}
     ${preview.removed ? `
     <div class="card stack center">

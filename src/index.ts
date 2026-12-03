@@ -64,53 +64,61 @@ async function sha256(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// `message` is French (the default), `en` the English shown when the app sends `X-Lang: en`.
+// `message` is French (the default), `en` the English shown when the app sends `X-Lang: en`,
+// `tr` the Turkish for `X-Lang: tr`. A missing translation falls back to the French.
 class HttpError extends Error {
   constructor(
     public status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 502 | 503,
     message: string,
     public en?: string,
+    public tr?: string,
   ) {
     super(message);
   }
 }
 
-// The language the app asked for (`X-Lang` header): French unless it says "en".
-const wantsEnglish = (c: Context<App>) => c.req.header("X-Lang") === "en";
+// The language the app asked for (`X-Lang` header): French unless it says "en" or "tr".
+const langOf = (c: Context<App>) => {
+  const lang = c.req.header("X-Lang");
+  return lang === "en" || lang === "tr" ? lang : "fr";
+};
+// The text in the language the app asked for, French when there is no translation.
+const say = (c: Context<App>, fr: string, en?: string, tr?: string) => ({ fr, en, tr })[langOf(c)] ?? fr;
 
-// Field names as guests see them, for error messages: [French, English].
-const LABELS: Record<string, [string, string]> = {
-  title: ["Titre", "Title"],
-  description: ["Détails", "Details"],
-  date: ["Date", "Date"],
-  time: ["Heure", "Time"],
-  address: ["Adresse", "Address"],
-  name: ["Prénom", "Name"],
-  hostName: ["Votre prénom", "Your name"],
-  theme: ["Thème", "Theme"],
-  playlist_url: ["Lien de la playlist", "Playlist link"],
-  playlist_note: ["Message de la playlist", "Playlist message"],
-  body: ["Commentaire", "Comment"],
+// Field names as guests see them, for error messages: [French, English, Turkish].
+const LABELS: Record<string, [string, string, string]> = {
+  title: ["Titre", "Title", "Başlık"],
+  description: ["Détails", "Details", "Ayrıntılar"],
+  date: ["Date", "Date", "Tarih"],
+  time: ["Heure", "Time", "Saat"],
+  address: ["Adresse", "Address", "Adres"],
+  name: ["Prénom", "Name", "Ad"],
+  hostName: ["Votre prénom", "Your name", "Adınız"],
+  theme: ["Thème", "Theme", "Tema"],
+  playlist_url: ["Lien de la playlist", "Playlist link", "Çalma listesi bağlantısı"],
+  playlist_note: ["Message de la playlist", "Playlist message", "Çalma listesi mesajı"],
+  body: ["Commentaire", "Comment", "Yorum"],
 };
 const label = (field: string) => `Le champ « ${LABELS[field]?.[0] ?? field} »`;
 const labelEn = (field: string) => `“${LABELS[field]?.[1] ?? field}”`;
+const labelTr = (field: string) => `“${LABELS[field]?.[2] ?? field}” alanı`;
 
 function str(value: unknown, field: string, max: number, required = false): string {
   const s = typeof value === "string" ? value.trim() : "";
-  if (required && !s) throw new HttpError(400, `${label(field)} est obligatoire`, `${labelEn(field)} is required`);
-  if (s.length > max) throw new HttpError(400, `${label(field)} est trop long (max ${max} caractères)`, `${labelEn(field)} is too long (max ${max} characters)`);
+  if (required && !s) throw new HttpError(400, `${label(field)} est obligatoire`, `${labelEn(field)} is required`, `${labelTr(field)} zorunlu`);
+  if (s.length > max) throw new HttpError(400, `${label(field)} est trop long (max ${max} caractères)`, `${labelEn(field)} is too long (max ${max} characters)`, `${labelTr(field)} çok uzun (en fazla ${max} karakter)`);
   return s;
 }
 
 function dateStr(value: unknown): string {
   const s = str(value, "date", 10, true);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new HttpError(400, "La date doit être au format AAAA-MM-JJ", "Date must be in YYYY-MM-DD format");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) throw new HttpError(400, "La date doit être au format AAAA-MM-JJ", "Date must be in YYYY-MM-DD format", "Tarih YYYY-AA-GG biçiminde olmalı");
   return s;
 }
 
 function timeStr(value: unknown): string {
   const s = str(value, "time", 5);
-  if (s && !/^\d{2}:\d{2}$/.test(s)) throw new HttpError(400, "L'heure doit être au format HH:MM", "Time must be in HH:MM format");
+  if (s && !/^\d{2}:\d{2}$/.test(s)) throw new HttpError(400, "L'heure doit être au format HH:MM", "Time must be in HH:MM format", "Saat SS:DD biçiminde olmalı");
   return s;
 }
 
@@ -122,9 +130,9 @@ function urlStr(value: unknown, field: string): string {
   try {
     url = new URL(s);
   } catch {
-    throw new HttpError(400, `${label(field)} doit être un lien commençant par https://`, `${labelEn(field)} must be a link starting with https://`);
+    throw new HttpError(400, `${label(field)} doit être un lien commençant par https://`, `${labelEn(field)} must be a link starting with https://`, `${labelTr(field)} https:// ile başlayan bir bağlantı olmalı`);
   }
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new HttpError(400, `${label(field)} doit être un lien commençant par https://`, `${labelEn(field)} must be a link starting with https://`);
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new HttpError(400, `${label(field)} doit être un lien commençant par https://`, `${labelEn(field)} must be a link starting with https://`, `${labelTr(field)} https:// ile başlayan bir bağlantı olmalı`);
   return url.toString();
 }
 
@@ -145,7 +153,7 @@ const RATES = {
 } as const;
 
 // Counts this call in a fixed time window (table rate_limits) and refuses it over the limit.
-async function throttle(c: Context<App>, what: keyof typeof RATES, who: string, message = "Trop de demandes d'un coup. Réessayez dans une minute.") {
+async function throttle(c: Context<App>, what: keyof typeof RATES, who: string, message = "Trop de demandes d'un coup. Réessayez dans une minute.", en = "Too many requests at once. Try again in a minute.", tr = "Bir anda çok fazla istek geldi. Bir dakika sonra tekrar deneyin.") {
   const [max, seconds] = RATES[what];
   const db = c.env.DB;
   const bucket = Math.floor(Date.now() / 1000 / seconds) * seconds; // start of the window, unix seconds
@@ -165,7 +173,7 @@ async function throttle(c: Context<App>, what: keyof typeof RATES, who: string, 
   }
   // Now and then, forget windows that ended over two hours ago.
   if (row?.count === 1 && Math.random() < 0.05) c.executionCtx.waitUntil(db.prepare("DELETE FROM rate_limits WHERE bucket < ?").bind(bucket - 7200).run());
-  if ((row?.count ?? 0) > max) throw new HttpError(429, message);
+  if ((row?.count ?? 0) > max) throw new HttpError(429, message, en, tr);
 }
 const clientIp = (c: Context<App>) => c.req.header("CF-Connecting-IP") || "local";
 
@@ -174,7 +182,7 @@ async function body(c: Context<App>): Promise<Record<string, unknown>> {
     const json = await c.req.json();
     return json && typeof json === "object" ? json : {};
   } catch {
-    throw new HttpError(400, "Requête invalide", "Invalid request");
+    throw new HttpError(400, "Requête invalide", "Invalid request", "Geçersiz istek");
   }
 }
 
@@ -183,7 +191,7 @@ async function getEvent(db: D1Database, id: string): Promise<EventRow> {
     .prepare(`SELECT ${EVENT_COLS}, MAX(background_version, 0) AS background_version, color FROM events WHERE id = ?`)
     .bind(id)
     .first<EventRow>();
-  if (!row) throw new HttpError(404, "Événement introuvable", "Event not found");
+  if (!row) throw new HttpError(404, "Événement introuvable", "Event not found", "Etkinlik bulunamadı");
   return row;
 }
 
@@ -245,7 +253,7 @@ const hasAliases = (db: D1Database) => hasTable(db, "guest_aliases");
 
 async function requireGuest(c: Context<App>, eventId: string): Promise<GuestRow> {
   const guest = await currentGuest(c, eventId);
-  if (!guest) throw new HttpError(401, "Rejoignez d'abord l'événement", "Join the event first");
+  if (!guest) throw new HttpError(401, "Rejoignez d'abord l'événement", "Join the event first", "Önce etkinliğe katılın");
   return guest;
 }
 
@@ -469,16 +477,16 @@ app.get("/parties/:id", async (c) => {
 app.put("/parties/:id/guests/:guestId/host", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut ajouter un co-hôte", "Only the host can add a co-host");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut ajouter un co-hôte", "Only the host can add a co-host", "Yalnızca ev sahibi ortak ev sahibi ekleyebilir");
   const guestId = c.req.param("guestId");
-  if (guestId === me.id) throw new HttpError(400, "Vous ne pouvez pas changer votre propre rôle", "You can't change your own role");
+  if (guestId === me.id) throw new HttpError(400, "Vous ne pouvez pas changer votre propre rôle", "You can't change your own role", "Kendi rolünüzü değiştiremezsiniz");
   const isHost = (await body(c)).isHost;
-  if (typeof isHost !== "boolean") throw new HttpError(400, "isHost doit être vrai ou faux", "isHost must be true or false");
-  if (guestId === (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Le créateur de l'événement reste hôte", "The event's creator stays a host");
+  if (typeof isHost !== "boolean") throw new HttpError(400, "isHost doit être vrai ou faux", "isHost must be true or false", "isHost true veya false olmalı");
+  if (guestId === (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Le créateur de l'événement reste hôte", "The event's creator stays a host", "Etkinliği oluşturan kişi ev sahibi olarak kalır");
   const res = await c.env.DB.prepare("UPDATE guests SET is_host = ? WHERE id = ? AND event_id = ?")
     .bind(isHost ? 1 : 0, guestId, event.id)
     .run();
-  if (!res.meta.changes) throw new HttpError(404, "Invité introuvable", "Guest not found");
+  if (!res.meta.changes) throw new HttpError(404, "Invité introuvable", "Guest not found", "Davetli bulunamadı");
   return c.json(await fullEvent(c.env, event, me));
 });
 
@@ -491,14 +499,14 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   const db = c.env.DB;
   const event = await getEvent(db, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut retirer un invité", "Only the host can remove a guest");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut retirer un invité", "Only the host can remove a guest", "Yalnızca ev sahibi bir davetliyi çıkarabilir");
   const dupId = c.req.param("guestId");
-  if (dupId === me.id) throw new HttpError(400, "Vous ne pouvez pas vous retirer vous-même", "You can't remove yourself");
+  if (dupId === me.id) throw new HttpError(400, "Vous ne pouvez pas vous retirer vous-même", "You can't remove yourself", "Kendinizi çıkaramazsınız");
   const dup = await db.prepare("SELECT id, is_host, rsvp FROM guests WHERE id = ? AND event_id = ?")
     .bind(dupId, event.id)
     .first<{ id: string; is_host: number; rsvp: Rsvp | null }>();
-  if (!dup) throw new HttpError(404, "Invité introuvable", "Guest not found");
-  if (dup.id === (await ownerId(db, event.id))) throw new HttpError(403, "Le créateur de l'événement ne peut pas être retiré", "The event's creator can't be removed");
+  if (!dup) throw new HttpError(404, "Invité introuvable", "Guest not found", "Davetli bulunamadı");
+  if (dup.id === (await ownerId(db, event.id))) throw new HttpError(403, "Le créateur de l'événement ne peut pas être retiré", "The event's creator can't be removed", "Etkinliği oluşturan kişi çıkarılamaz");
 
   const intoId = c.req.query("into");
   if (!intoId) {
@@ -515,9 +523,9 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
     if (files.length && c.env.PHOTOS) c.executionCtx.waitUntil(c.env.PHOTOS.delete(files));
     return c.json(await fullEvent(c.env, event, me));
   }
-  if (intoId === dup.id) throw new HttpError(400, "Choisissez un autre invité", "Pick a different guest");
+  if (intoId === dup.id) throw new HttpError(400, "Choisissez un autre invité", "Pick a different guest", "Başka bir davetli seçin");
   const keep = await db.prepare("SELECT id FROM guests WHERE id = ? AND event_id = ?").bind(intoId, event.id).first();
-  if (!keep) throw new HttpError(404, "Invité introuvable", "Guest not found");
+  if (!keep) throw new HttpError(404, "Invité introuvable", "Guest not found", "Davetli bulunamadı");
 
   const stmts = [
     db.prepare("UPDATE comments SET guest_id = ?1 WHERE guest_id = ?2").bind(intoId, dup.id),
@@ -570,11 +578,11 @@ function joinClosed(event: EventRow, now = new Date()): boolean {
 // Guest joins with just a name and gets a token back.
 app.post("/parties/:id/join", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
-  if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.", "This party is over: only guests who already joined can open this page.");
+  if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.", "This party is over: only guests who already joined can open this page.", "Parti sona erdi: bu sayfayı yalnızca daha önce katılmış davetliler açabilir.");
   await throttle(c, "join", clientIp(c));
-  if (await wasRemoved(c, event.id)) throw new HttpError(403, "L'organisateur vous a retiré de cet événement.", "The organizer removed you from this event.");
+  if (await wasRemoved(c, event.id)) throw new HttpError(403, "L'organisateur vous a retiré de cet événement.", "The organizer removed you from this event.", "Organizatör sizi bu etkinlikten çıkardı.");
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM guests WHERE event_id = ?").bind(event.id).first<{ n: number }>();
-  if ((count?.n ?? 0) >= GUESTS_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'invités.", "This event has reached the maximum number of guests.");
+  if ((count?.n ?? 0) >= GUESTS_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'invités.", "This event has reached the maximum number of guests.", "Bu etkinlik en fazla davetli sayısına ulaştı.");
   const name = str((await body(c)).name, "name", LIMITS.name, true);
   const { stmt, guest } = await insertGuest(c.env.DB, event.id, name, false);
   await stmt.run();
@@ -585,7 +593,7 @@ app.put("/parties/:id/rsvp", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   const status = (await body(c)).status;
-  if (!RSVPS.includes(status as Rsvp)) throw new HttpError(400, "Réponse invalide (going, maybe ou not_going)", "Invalid answer (going, maybe or not_going)");
+  if (!RSVPS.includes(status as Rsvp)) throw new HttpError(400, "Réponse invalide (going, maybe ou not_going)", "Invalid answer (going, maybe or not_going)", "Geçersiz yanıt (going, maybe veya not_going)");
   await c.env.DB.prepare("UPDATE guests SET rsvp = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(status, me.id)
     .run();
@@ -606,12 +614,12 @@ app.put("/parties/:id/plus-ones", async (c) => {
   const event = await getEvent(db, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   const max = await plusOnesMax(db, event.id);
-  if (max === null) throw new HttpError(503, "Les accompagnants ne sont pas encore activés", "Plus-ones aren't enabled yet");
+  if (max === null) throw new HttpError(503, "Les accompagnants ne sont pas encore activés", "Plus-ones aren't enabled yet", "Ek kişi getirme özelliği henüz etkin değil");
   const raw = (await body(c)).names;
-  if (!Array.isArray(raw)) throw new HttpError(400, "names doit être une liste de prénoms", "names must be a list of first names");
+  if (!Array.isArray(raw)) throw new HttpError(400, "names doit être une liste de prénoms", "names must be a list of first names", "names bir ad listesi olmalı");
   const names = raw.map((n) => str(n, "name", LIMITS.name));
   if (names.length && me.rsvp !== "going" && me.rsvp !== "maybe") {
-    throw new HttpError(400, "Répondez « Oui » ou « Peut-être » avant d'ajouter des accompagnants", "Answer “Yes” or “Maybe” before adding plus-ones");
+    throw new HttpError(400, "Répondez « Oui » ou « Peut-être » avant d'ajouter des accompagnants", "Answer “Yes” or “Maybe” before adding plus-ones", "Ek kişi eklemeden önce “Evet” veya “Belki” yanıtını verin");
   }
   // Hosts set the rule, so it doesn't apply to them (up to the app's cap).
   const limit = me.is_host === 1 ? PLUS_ONES_CAP : max;
@@ -620,6 +628,7 @@ app.put("/parties/:id/plus-ones", async (c) => {
       400,
       limit ? `Vous pouvez venir avec ${limit} personne${limit > 1 ? "s" : ""} au plus` : "L'hôte n'a pas prévu d'accompagnants",
       limit ? `You can bring ${limit} ${limit > 1 ? "people" : "person"} at most` : "The host hasn't allowed plus-ones",
+      limit ? `Yanınızda en fazla ${limit} kişi getirebilirsiniz` : "Ev sahibi ek kişi getirilmesine izin vermiyor",
     );
   }
   await db.prepare("UPDATE guests SET plus_ones = ?, updated_at = datetime('now') WHERE id = ?")
@@ -634,11 +643,11 @@ app.put("/parties/:id/plus-ones-settings", async (c) => {
   const db = c.env.DB;
   const event = await getEvent(db, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer ce réglage", "Only the host can change this setting");
-  if ((await plusOnesMax(db, event.id)) === null) throw new HttpError(503, "Les accompagnants ne sont pas encore activés", "Plus-ones aren't enabled yet");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer ce réglage", "Only the host can change this setting", "Bu ayarı yalnızca ev sahibi değiştirebilir");
+  if ((await plusOnesMax(db, event.id)) === null) throw new HttpError(503, "Les accompagnants ne sont pas encore activés", "Plus-ones aren't enabled yet", "Ek kişi getirme özelliği henüz etkin değil");
   const max = (await body(c)).max;
   if (typeof max !== "number" || !Number.isInteger(max) || max < 0 || max > PLUS_ONES_CAP) {
-    throw new HttpError(400, `max doit être un nombre entre 0 et ${PLUS_ONES_CAP}`, `max must be a number between 0 and ${PLUS_ONES_CAP}`);
+    throw new HttpError(400, `max doit être un nombre entre 0 et ${PLUS_ONES_CAP}`, `max must be a number between 0 and ${PLUS_ONES_CAP}`, `max 0 ile ${PLUS_ONES_CAP} arasında bir sayı olmalı`);
   }
   await db.prepare("UPDATE events SET plus_ones_max = ?, updated_at = datetime('now') WHERE id = ?").bind(max, event.id).run();
   return c.json(await fullEvent(c.env, event, me));
@@ -659,7 +668,7 @@ app.patch("/parties/:id/me", async (c) => {
 app.patch("/parties/:id", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut modifier l'événement", "Only the host can edit the event");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut modifier l'événement", "Only the host can edit the event", "Etkinliği yalnızca ev sahibi düzenleyebilir");
   const b = await body(c);
   const next: EventRow = {
     ...event,
@@ -700,7 +709,7 @@ app.patch("/parties/:id", async (c) => {
 app.delete("/parties/:id", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.id !== (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Seul le créateur de l'événement peut le supprimer", "Only the event's creator can delete it");
+  if (me.id !== (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Seul le créateur de l'événement peut le supprimer", "Only the event's creator can delete it", "Etkinliği yalnızca onu oluşturan kişi silebilir");
   await c.env.DB.prepare("DELETE FROM events WHERE id = ?").bind(event.id).run();
   // The photo files aren't in D1, so they don't cascade: remove everything under the event's prefix.
   if (c.env.PHOTOS) c.executionCtx.waitUntil(deletePrefix(c.env.PHOTOS, `${event.id}/`));
@@ -712,7 +721,7 @@ app.delete("/parties/:id", async (c) => {
 // unknown ones) are simply missing from the answer.
 app.post("/mine", async (c) => {
   const tokens = (await body(c)).tokens;
-  if (!Array.isArray(tokens)) throw new HttpError(400, "tokens doit être une liste", "tokens must be a list");
+  if (!Array.isArray(tokens)) throw new HttpError(400, "tokens doit être une liste", "tokens must be a list", "tokens bir liste olmalı");
   const clean = [...new Set(tokens.filter((t): t is string => typeof t === "string" && t.length > 0 && t.length <= 100))].slice(0, 90);
   if (!clean.length) return c.json({ events: [] });
   const hashes = await Promise.all(clean.map(sha256));
@@ -753,7 +762,7 @@ app.post("/parties/:id/comments", async (c) => {
   )
     .bind(me.id)
     .first<{ n: number }>();
-  if ((recent?.n ?? 0) >= 20) throw new HttpError(429, "Doucement ! Réessayez dans une minute", "Easy there! Try again in a minute");
+  if ((recent?.n ?? 0) >= 20) throw new HttpError(429, "Doucement ! Réessayez dans une minute", "Easy there! Try again in a minute", "Biraz yavaş! Bir dakika sonra tekrar deneyin");
   await c.env.DB.prepare("INSERT INTO comments (id, event_id, guest_id, body) VALUES (?, ?, ?, ?)")
     .bind(randomId(9), event.id, me.id, text)
     .run();
@@ -767,14 +776,14 @@ app.put("/parties/:id/comments/:commentId/like", async (c) => {
   const me = await requireGuest(c, event.id);
   const commentId = c.req.param("commentId");
   const row = await c.env.DB.prepare("SELECT id FROM comments WHERE id = ? AND event_id = ?").bind(commentId, event.id).first();
-  if (!row) throw new HttpError(404, "Commentaire introuvable", "Comment not found");
+  if (!row) throw new HttpError(404, "Commentaire introuvable", "Comment not found", "Yorum bulunamadı");
   const input = await body(c);
   if (input.liked === false) {
     await c.env.DB.prepare("DELETE FROM comment_likes WHERE comment_id = ? AND guest_id = ?").bind(commentId, me.id).run();
   } else {
     const emoji = input.emoji === undefined ? "❤️" : String(input.emoji);
     if (emoji.length > 16 || !/^(\p{Extended_Pictographic}|\p{Regional_Indicator})/u.test(emoji) || /[\p{L}\p{N}<>&"']/u.test(emoji)) {
-      throw new HttpError(400, "Réaction invalide", "Invalid reaction");
+      throw new HttpError(400, "Réaction invalide", "Invalid reaction", "Geçersiz tepki");
     }
     await c.env.DB.prepare(
       `INSERT INTO comment_likes (comment_id, guest_id, emoji) VALUES (?, ?, ?)
@@ -791,7 +800,7 @@ app.put("/parties/:id/comments/:commentId/like", async (c) => {
 app.get("/parties/:id/gifs", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (!c.env.GIPHY_API_KEY) throw new HttpError(503, "Les GIFs ne sont pas activés", "GIFs aren't enabled");
+  if (!c.env.GIPHY_API_KEY) throw new HttpError(503, "Les GIFs ne sont pas activés", "GIFs aren't enabled", "GIF'ler etkin değil");
   await throttle(c, "search", me.id);
   const q = (c.req.query("q") || "").trim().slice(0, 50);
   const base = c.env.GIPHY_API_URL || "https://api.giphy.com/v1";
@@ -804,9 +813,9 @@ app.get("/parties/:id/gifs", async (c) => {
   const cacheKey = new Request(`https://gif-cache.internal/${q ? "search" : "trending"}?q=${encodeURIComponent(q.toLowerCase())}`);
   let res = cache ? await cache.match(cacheKey) : undefined;
   if (!res) {
-    await throttle(c, "giphy", "site", "Trop de recherches de GIFs pour le moment. Réessayez un peu plus tard.");
+    await throttle(c, "giphy", "site", "Trop de recherches de GIFs pour le moment. Réessayez un peu plus tard.", "Too many GIF searches right now. Try again a little later.", "Şu anda çok fazla GIF araması yapılıyor. Biraz sonra tekrar deneyin.");
     const upstream = await fetch(url);
-    if (!upstream.ok) throw new HttpError(502, "La recherche de GIFs ne répond pas, réessayez plus tard", "GIF search isn't responding, try again later");
+    if (!upstream.ok) throw new HttpError(502, "La recherche de GIFs ne répond pas, réessayez plus tard", "GIF search isn't responding, try again later", "GIF araması yanıt vermiyor, daha sonra tekrar deneyin");
     const data = (await upstream.json()) as { data?: any[] };
     const gifs = (data.data || [])
       .filter((g) => typeof g?.id === "string" && /^[A-Za-z0-9]+$/.test(g.id))
@@ -829,8 +838,8 @@ app.patch("/parties/:id/comments/:commentId", async (c) => {
   const row = await c.env.DB.prepare("SELECT guest_id, body FROM comments WHERE id = ? AND event_id = ?")
     .bind(commentId, event.id)
     .first<{ guest_id: string; body: string }>();
-  if (!row) throw new HttpError(404, "Commentaire introuvable", "Comment not found");
-  if (row.guest_id !== me.id) throw new HttpError(403, "Vous ne pouvez modifier que vos propres commentaires", "You can only edit your own comments");
+  if (!row) throw new HttpError(404, "Commentaire introuvable", "Comment not found", "Yorum bulunamadı");
+  if (row.guest_id !== me.id) throw new HttpError(403, "Vous ne pouvez modifier que vos propres commentaires", "You can only edit your own comments", "Yalnızca kendi yorumlarınızı düzenleyebilirsiniz");
   const text = str((await body(c)).body, "body", LIMITS.comment, true);
   // Pictures dropped from the comment are deleted from storage.
   const kept = new Set(commentImageIds(text));
@@ -846,10 +855,10 @@ app.patch("/parties/:id/comments/:commentId", async (c) => {
 app.put("/parties/:id/comments/:commentId/pin", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut épingler un message", "Only the host can pin a message");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut épingler un message", "Only the host can pin a message", "Yalnızca ev sahibi mesaj sabitleyebilir");
   const commentId = c.req.param("commentId");
   const exists = await c.env.DB.prepare("SELECT id FROM comments WHERE id = ? AND event_id = ?").bind(commentId, event.id).first();
-  if (!exists) throw new HttpError(404, "Commentaire introuvable", "Comment not found");
+  if (!exists) throw new HttpError(404, "Commentaire introuvable", "Comment not found", "Yorum bulunamadı");
   const pinned = (await body(c)).pinned !== false;
   await c.env.DB.prepare(
     pinned
@@ -868,8 +877,8 @@ app.delete("/parties/:id/comments/:commentId", async (c) => {
   const row = await c.env.DB.prepare("SELECT guest_id, body FROM comments WHERE id = ? AND event_id = ?")
     .bind(c.req.param("commentId"), event.id)
     .first<{ guest_id: string; body: string }>();
-  if (!row) throw new HttpError(404, "Commentaire introuvable", "Comment not found");
-  if (row.guest_id !== me.id && me.is_host !== 1) throw new HttpError(403, "Vous ne pouvez supprimer que vos propres commentaires", "You can only delete your own comments");
+  if (!row) throw new HttpError(404, "Commentaire introuvable", "Comment not found", "Yorum bulunamadı");
+  if (row.guest_id !== me.id && me.is_host !== 1) throw new HttpError(403, "Vous ne pouvez supprimer que vos propres commentaires", "You can only delete your own comments", "Yalnızca kendi yorumlarınızı silebilirsiniz");
   await c.env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(c.req.param("commentId")).run();
   // Pictures attached to the comment live in R2 only: remove them too.
   c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, commentImageIds(row.body), row.guest_id));
@@ -925,9 +934,9 @@ function validColor(color: unknown): color is string {
 app.put("/parties/:id/color", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer les couleurs", "Only the host can change the colors");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer les couleurs", "Only the host can change the colors", "Renkleri yalnızca ev sahibi değiştirebilir");
   const color = (await body(c)).color;
-  if (!validColor(color)) throw new HttpError(400, "Couleur inconnue", "Unknown color");
+  if (!validColor(color)) throw new HttpError(400, "Couleur inconnue", "Unknown color", "Bilinmeyen renk");
   await c.env.DB.prepare("UPDATE events SET color = ?, updated_at = datetime('now') WHERE id = ?").bind(color, event.id).run();
   return c.json(await fullEvent(c.env, { ...event, color }, me));
 });
@@ -943,7 +952,7 @@ app.get("/parties/:id/background", async (c) => {
   const row = await c.env.DB.prepare("SELECT mime, data FROM event_backgrounds WHERE event_id = ?")
     .bind(c.req.param("id"))
     .first<{ mime: string; data: ArrayBuffer | number[] }>();
-  if (!row) throw new HttpError(404, "Pas d'image de fond", "No background picture");
+  if (!row) throw new HttpError(404, "Pas d'image de fond", "No background picture", "Arka plan görseli yok");
   const bytes = row.data instanceof ArrayBuffer ? new Uint8Array(row.data) : Uint8Array.from(row.data);
   return new Response(bytes, {
     headers: {
@@ -958,12 +967,12 @@ app.get("/parties/:id/background", async (c) => {
 app.put("/parties/:id/background", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer l'image de fond", "Only the host can change the background picture");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer l'image de fond", "Only the host can change the background picture", "Arka plan görselini yalnızca ev sahibi değiştirebilir");
   const mime = (c.req.header("Content-Type") ?? "").split(";")[0].trim();
-  if (!BACKGROUND_TYPES.includes(mime)) throw new HttpError(415, "Format d'image non pris en charge (JPEG, PNG ou WebP)", "Unsupported image format (JPEG, PNG or WebP)");
+  if (!BACKGROUND_TYPES.includes(mime)) throw new HttpError(415, "Format d'image non pris en charge (JPEG, PNG ou WebP)", "Unsupported image format (JPEG, PNG or WebP)", "Desteklenmeyen görsel biçimi (JPEG, PNG veya WebP)");
   const data = await c.req.arrayBuffer();
-  if (data.byteLength === 0) throw new HttpError(400, "Image vide", "Empty image");
-  if (data.byteLength > BACKGROUND_MAX_BYTES) throw new HttpError(413, "Image trop lourde (1 Mo max)", "Image too large (1 MB max)");
+  if (data.byteLength === 0) throw new HttpError(400, "Image vide", "Empty image", "Görsel boş");
+  if (data.byteLength > BACKGROUND_MAX_BYTES) throw new HttpError(413, "Image trop lourde (1 Mo max)", "Image too large (1 MB max)", "Görsel çok büyük (en fazla 1 MB)");
   await c.env.DB.batch([
     c.env.DB.prepare("INSERT OR REPLACE INTO event_backgrounds (event_id, mime, data) VALUES (?, ?, ?)").bind(event.id, mime, data),
     c.env.DB.prepare(
@@ -976,7 +985,7 @@ app.put("/parties/:id/background", async (c) => {
 app.delete("/parties/:id/background", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer l'image de fond", "Only the host can change the background picture");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer l'image de fond", "Only the host can change the background picture", "Arka plan görselini yalnızca ev sahibi değiştirebilir");
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM event_backgrounds WHERE event_id = ?").bind(event.id),
     // Stored negative = no picture. The counter is kept so the next picture gets a new URL
@@ -1033,7 +1042,7 @@ async function photosStatus(env: Env, event: EventRow, me: GuestRow) {
 }
 
 function requireBucket(env: Env): R2Bucket {
-  if (!env.PHOTOS) throw new HttpError(503, "L'album photo n'est pas encore activé sur ce site", "The photo album isn't enabled on this site yet");
+  if (!env.PHOTOS) throw new HttpError(503, "L'album photo n'est pas encore activé sur ce site", "The photo album isn't enabled on this site yet", "Fotoğraf albümü bu sitede henüz etkin değil");
   return env.PHOTOS;
 }
 
@@ -1063,13 +1072,13 @@ function looksLikeImage(bytes: Uint8Array, mime: string): boolean {
 }
 
 async function imageFile(value: unknown, field: string, maxBytes: number): Promise<{ bytes: Uint8Array; mime: string }> {
-  if (!(value instanceof File)) throw new HttpError(400, `Photo manquante (${field})`, `Missing photo (${field})`);
+  if (!(value instanceof File)) throw new HttpError(400, `Photo manquante (${field})`, `Missing photo (${field})`, `Fotoğraf eksik (${field})`);
   const mime = value.type.split(";")[0].trim();
-  if (!PHOTO_TYPES.includes(mime)) throw new HttpError(415, "Format de photo non pris en charge", "Unsupported photo format");
-  if (value.size === 0) throw new HttpError(400, "Photo vide", "Empty photo");
-  if (value.size > maxBytes) throw new HttpError(413, `Photo trop lourde (${Math.round(maxBytes / 1_000_000)} Mo max)`, `Photo too large (${Math.round(maxBytes / 1_000_000)} MB max)`);
+  if (!PHOTO_TYPES.includes(mime)) throw new HttpError(415, "Format de photo non pris en charge", "Unsupported photo format", "Desteklenmeyen fotoğraf biçimi");
+  if (value.size === 0) throw new HttpError(400, "Photo vide", "Empty photo", "Fotoğraf boş");
+  if (value.size > maxBytes) throw new HttpError(413, `Photo trop lourde (${Math.round(maxBytes / 1_000_000)} Mo max)`, `Photo too large (${Math.round(maxBytes / 1_000_000)} MB max)`, `Fotoğraf çok büyük (en fazla ${Math.round(maxBytes / 1_000_000)} MB)`);
   const bytes = new Uint8Array(await value.arrayBuffer());
-  if (!looksLikeImage(bytes, mime)) throw new HttpError(415, "Ce fichier n'est pas une photo", "This file isn't a photo");
+  if (!looksLikeImage(bytes, mime)) throw new HttpError(415, "Ce fichier n'est pas une photo", "This file isn't a photo", "Bu dosya bir fotoğraf değil");
   return { bytes, mime };
 }
 
@@ -1080,26 +1089,26 @@ app.post("/parties/:id/photos", async (c) => {
   const me = await requireGuest(c, event.id);
   const bucket = requireBucket(c.env);
   const status = await photosStatus(c.env, event, me);
-  if (!status.enabled) throw new HttpError(503, "L'album photo n'est pas encore activé sur ce site", "The photo album isn't enabled on this site yet");
-  if (!status.canUpload) throw new HttpError(403, "L'album ouvre le jour de la fête", "The album opens on the day of the party");
-  if (status.photos.length >= PHOTOS_PER_EVENT) throw new HttpError(409, "L'album est plein", "The album is full");
+  if (!status.enabled) throw new HttpError(503, "L'album photo n'est pas encore activé sur ce site", "The photo album isn't enabled on this site yet", "Fotoğraf albümü bu sitede henüz etkin değil");
+  if (!status.canUpload) throw new HttpError(403, "L'album ouvre le jour de la fête", "The album opens on the day of the party", "Albüm parti günü açılacak");
+  if (status.photos.length >= PHOTOS_PER_EVENT) throw new HttpError(409, "L'album est plein", "The album is full", "Albüm dolu");
   const recent = await db
     .prepare("SELECT COUNT(*) AS n FROM photos WHERE guest_id = ? AND created_at > datetime('now', '-1 hour')")
     .bind(me.id)
     .first<{ n: number }>();
-  if ((recent?.n ?? 0) >= PHOTOS_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup de photos ! Réessayez dans un moment", "That's a lot of photos! Try again in a bit");
+  if ((recent?.n ?? 0) >= PHOTOS_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup de photos ! Réessayez dans un moment", "That's a lot of photos! Try again in a bit", "Çok fazla fotoğraf oldu! Biraz sonra tekrar deneyin");
 
   let form: Record<string, unknown>;
   try {
     form = await c.req.parseBody();
   } catch {
-    throw new HttpError(400, "Requête invalide", "Invalid request");
+    throw new HttpError(400, "Requête invalide", "Invalid request", "Geçersiz istek");
   }
   const photo = await imageFile(form.photo, "photo", PHOTO_MAX_BYTES);
   const thumb = await imageFile(form.thumb, "thumb", THUMB_MAX_BYTES);
   const size = (v: unknown) => {
     const n = Number(v);
-    if (!Number.isInteger(n) || n < 1 || n > 10000) throw new HttpError(400, "Dimensions invalides", "Invalid dimensions");
+    if (!Number.isInteger(n) || n < 1 || n > 10000) throw new HttpError(400, "Dimensions invalides", "Invalid dimensions", "Geçersiz boyutlar");
     return n;
   };
   const width = size(form.width);
@@ -1130,9 +1139,9 @@ app.get("/parties/:id/photos/:photoId", async (c) => {
   } catch (err) {
     if (!/no such table/.test(String(err))) throw err;
   }
-  if (!row) throw new HttpError(404, "Photo introuvable", "Photo not found");
+  if (!row) throw new HttpError(404, "Photo introuvable", "Photo not found", "Fotoğraf bulunamadı");
   const obj = await bucket.get(photoKey(eventId, photoId, !!c.req.query("thumb")));
-  if (!obj) throw new HttpError(404, "Photo introuvable", "Photo not found");
+  if (!obj) throw new HttpError(404, "Photo introuvable", "Photo not found", "Fotoğraf bulunamadı");
   const headers: Record<string, string> = {
     "Content-Type": obj.httpMetadata?.contentType || "image/jpeg",
     "Cache-Control": "private, max-age=31536000, immutable", // a photo never changes
@@ -1163,10 +1172,10 @@ function commentImageIds(body: string): string[] {
 // pictures its author uploaded, so naming someone else's picture can't get it deleted.
 async function requireOwnImages(env: Env, eventId: string, ids: string[], guestId: string) {
   if (!ids.length) return;
-  if (ids.length > 10) throw new HttpError(400, "Trop d'images dans ce commentaire", "Too many images in this comment");
+  if (ids.length > 10) throw new HttpError(400, "Trop d'images dans ce commentaire", "Too many images in this comment", "Bu yorumda çok fazla görsel var");
   const bucket = requireBucket(env);
   const heads = await Promise.all(ids.map((id) => bucket.head(commentImageKey(eventId, id))));
-  if (heads.some((h) => h?.customMetadata?.guest !== guestId)) throw new HttpError(400, "Image introuvable", "Image not found");
+  if (heads.some((h) => h?.customMetadata?.guest !== guestId)) throw new HttpError(400, "Image introuvable", "Image not found", "Görsel bulunamadı");
 }
 
 // Deletes the files of a comment being deleted or edited: only those its author uploaded,
@@ -1208,8 +1217,8 @@ async function checkCommentImageQuota(c: Context<App>, bucket: R2Bucket, eventId
     if (orphans.length) c.executionCtx.waitUntil(bucket.delete(orphans));
     total -= orphans.length;
   }
-  if (mine.length - old.length >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit");
-  if (total >= COMMENT_IMAGES_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'images", "This event has reached the maximum number of images");
+  if (mine.length - old.length >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit", "Çok fazla görsel oldu! Biraz sonra tekrar deneyin");
+  if (total >= COMMENT_IMAGES_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'images", "This event has reached the maximum number of images", "Bu etkinlik en fazla görsel sayısına ulaştı");
 }
 
 // Upload one picture (raw bytes, Content-Type image/jpeg|webp|gif). Returns its id.
@@ -1220,13 +1229,13 @@ app.post("/parties/:id/comment-images", async (c) => {
   await throttle(c, "upload", me.id);
   await checkCommentImageQuota(c, bucket, event.id, me.id);
   const mime = (c.req.header("Content-Type") ?? "").split(";")[0].trim();
-  if (!COMMENT_IMAGE_TYPES.includes(mime)) throw new HttpError(415, "Format non pris en charge (photo ou GIF)", "Unsupported format (photo or GIF)");
+  if (!COMMENT_IMAGE_TYPES.includes(mime)) throw new HttpError(415, "Format non pris en charge (photo ou GIF)", "Unsupported format (photo or GIF)", "Desteklenmeyen biçim (fotoğraf veya GIF)");
   const bytes = new Uint8Array(await c.req.arrayBuffer());
   const max = mime === "image/gif" ? COMMENT_IMAGE_MAX_BYTES["image/gif"] : COMMENT_IMAGE_MAX_BYTES.default;
-  if (bytes.byteLength === 0) throw new HttpError(400, "Image vide", "Empty image");
-  if (bytes.byteLength > max) throw new HttpError(413, `Image trop lourde (${Math.round(max / 1_000_000)} Mo max)`, `Image too large (${Math.round(max / 1_000_000)} MB max)`);
+  if (bytes.byteLength === 0) throw new HttpError(400, "Image vide", "Empty image", "Görsel boş");
+  if (bytes.byteLength > max) throw new HttpError(413, `Image trop lourde (${Math.round(max / 1_000_000)} Mo max)`, `Image too large (${Math.round(max / 1_000_000)} MB max)`, `Görsel çok büyük (en fazla ${Math.round(max / 1_000_000)} MB)`);
   const ok = mime === "image/gif" ? String.fromCharCode(...bytes.slice(0, 4)) === "GIF8" : looksLikeImage(bytes, mime);
-  if (!ok) throw new HttpError(415, "Ce fichier n'est pas une image", "This file isn't an image");
+  if (!ok) throw new HttpError(415, "Ce fichier n'est pas une image", "This file isn't an image", "Bu dosya bir görsel değil");
   const id = randomId(12);
   await bucket.put(commentImageKey(event.id, id), bytes, {
     httpMetadata: { contentType: mime },
@@ -1238,9 +1247,9 @@ app.post("/parties/:id/comment-images", async (c) => {
 // The picture itself, usable from an <img> tag (random ids, like album photos).
 app.get("/parties/:id/comment-images/:imageId", async (c) => {
   const imageId = c.req.param("imageId");
-  if (!/^[A-Za-z0-9_-]{8,40}$/.test(imageId)) throw new HttpError(404, "Image introuvable", "Image not found");
+  if (!/^[A-Za-z0-9_-]{8,40}$/.test(imageId)) throw new HttpError(404, "Image introuvable", "Image not found", "Görsel bulunamadı");
   const obj = await requireBucket(c.env).get(commentImageKey(c.req.param("id"), imageId));
-  if (!obj) throw new HttpError(404, "Image introuvable", "Image not found");
+  if (!obj) throw new HttpError(404, "Image introuvable", "Image not found", "Görsel bulunamadı");
   return new Response(obj.body, {
     headers: {
       "Content-Type": obj.httpMetadata?.contentType || "image/jpeg",
@@ -1258,8 +1267,8 @@ app.delete("/parties/:id/photos/:photoId", async (c) => {
   const bucket = requireBucket(c.env);
   const photoId = c.req.param("photoId");
   const row = await db.prepare("SELECT guest_id FROM photos WHERE id = ? AND event_id = ?").bind(photoId, event.id).first<{ guest_id: string }>();
-  if (!row) throw new HttpError(404, "Photo introuvable", "Photo not found");
-  if (row.guest_id !== me.id && me.is_host !== 1) throw new HttpError(403, "Vous ne pouvez supprimer que vos propres photos", "You can only delete your own photos");
+  if (!row) throw new HttpError(404, "Photo introuvable", "Photo not found", "Fotoğraf bulunamadı");
+  if (row.guest_id !== me.id && me.is_host !== 1) throw new HttpError(403, "Vous ne pouvez supprimer que vos propres photos", "You can only delete your own photos", "Yalnızca kendi fotoğraflarınızı silebilirsiniz");
   await db.prepare("DELETE FROM photos WHERE id = ?").bind(photoId).run();
   await bucket.delete([photoKey(event.id, photoId), photoKey(event.id, photoId, true)]);
   return c.json({ photos: await photosStatus(c.env, event, me) });
@@ -1269,9 +1278,9 @@ app.delete("/parties/:id/photos/:photoId", async (c) => {
 app.put("/parties/:id/photos-settings", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer les réglages de l'album", "Only the host can change the album settings");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer les réglages de l'album", "Only the host can change the album settings", "Albüm ayarlarını yalnızca ev sahibi değiştirebilir");
   const partyDayOnly = (await body(c)).partyDayOnly;
-  if (typeof partyDayOnly !== "boolean") throw new HttpError(400, "partyDayOnly doit être vrai ou faux", "partyDayOnly must be true or false");
+  if (typeof partyDayOnly !== "boolean") throw new HttpError(400, "partyDayOnly doit être vrai ou faux", "partyDayOnly must be true or false", "partyDayOnly true veya false olmalı");
   await c.env.DB.prepare("UPDATE events SET photos_party_day = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(partyDayOnly ? 1 : 0, event.id)
     .run();
@@ -1409,7 +1418,7 @@ async function spotifyCall(env: Env, link: SpotifyLink, path: string, init: Requ
     if (res.status !== 401) return res;
   }
   const fresh = await tokenRequest(env, { grant_type: "refresh_token", refresh_token: link.refresh_token });
-  if (!fresh) throw new HttpError(502, "La connexion Spotify a expiré. L'hôte doit reconnecter Spotify.", "The Spotify connection has expired. The host needs to reconnect Spotify.");
+  if (!fresh) throw new HttpError(502, "La connexion Spotify a expiré. L'hôte doit reconnecter Spotify.", "The Spotify connection has expired. The host needs to reconnect Spotify.", "Spotify bağlantısının süresi doldu. Ev sahibinin Spotify'ı yeniden bağlaması gerekiyor.");
   link.access_token = fresh.access_token;
   link.expires_at = now() + fresh.expires_in;
   if (fresh.refresh_token) link.refresh_token = fresh.refresh_token;
@@ -1419,9 +1428,9 @@ async function spotifyCall(env: Env, link: SpotifyLink, path: string, init: Requ
 }
 
 async function requireLink(c: Context<App>, eventId: string) {
-  if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site");
+  if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site", "Spotify bu sitede ayarlanmamış");
   const link = await getLink(c.env, eventId);
-  if (!link) throw new HttpError(409, "L'hôte n'a pas encore connecté Spotify", "The host hasn't connected Spotify yet");
+  if (!link) throw new HttpError(409, "L'hôte n'a pas encore connecté Spotify", "The host hasn't connected Spotify yet", "Ev sahibi henüz Spotify'ı bağlamadı");
   return link;
 }
 
@@ -1440,8 +1449,8 @@ function trackSummary(t: SpotifyTrack) {
 app.post("/parties/:id/spotify/connect", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut connecter Spotify", "Only the host can connect Spotify");
-  if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut connecter Spotify", "Only the host can connect Spotify", "Spotify'ı yalnızca ev sahibi bağlayabilir");
+  if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site", "Spotify bu sitede ayarlanmamış");
   const state = randomId();
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM spotify_states WHERE created_at < ?").bind(now() - 900),
@@ -1535,7 +1544,7 @@ app.get("/spotify/callback", async (c) => {
 app.delete("/parties/:id/spotify", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut déconnecter Spotify", "Only the host can disconnect Spotify");
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut déconnecter Spotify", "Only the host can disconnect Spotify", "Spotify bağlantısını yalnızca ev sahibi kesebilir");
   await c.env.DB.prepare("DELETE FROM spotify_links WHERE event_id = ?").bind(event.id).run();
   return c.json(await fullEvent(c.env, event, me));
 });
@@ -1547,7 +1556,7 @@ app.get("/parties/:id/spotify/search", async (c) => {
   const q = str(c.req.query("q"), "q", 100, true);
   const link = await requireLink(c, event.id);
   const res = await spotifyCall(c.env, link, `/search?${new URLSearchParams({ q, type: "track", limit: "10", market: "FR" })}`);
-  if (!res.ok) throw new HttpError(502, "La recherche Spotify ne répond pas, réessayez", "Spotify search isn't responding, try again");
+  if (!res.ok) throw new HttpError(502, "La recherche Spotify ne répond pas, réessayez", "Spotify search isn't responding, try again", "Spotify araması yanıt vermiyor, tekrar deneyin");
   const data = (await res.json()) as { tracks?: { items: SpotifyTrack[] } };
   return c.json({ tracks: (data.tracks?.items ?? []).filter(Boolean).map(trackSummary) });
 });
@@ -1556,22 +1565,22 @@ app.post("/parties/:id/spotify/songs", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   const trackId = str((await body(c)).trackId, "trackId", 40, true);
-  if (!/^[A-Za-z0-9]{10,40}$/.test(trackId)) throw new HttpError(400, "Chanson invalide", "Invalid song");
+  if (!/^[A-Za-z0-9]{10,40}$/.test(trackId)) throw new HttpError(400, "Chanson invalide", "Invalid song", "Geçersiz şarkı");
   const link = await requireLink(c, event.id);
 
   const dup = await c.env.DB.prepare("SELECT 1 FROM song_adds WHERE event_id = ? AND track_id = ?").bind(event.id, trackId).first();
-  if (dup) throw new HttpError(409, "Cette chanson est déjà dans la playlist", "This song is already in the playlist");
+  if (dup) throw new HttpError(409, "Cette chanson est déjà dans la playlist", "This song is already in the playlist", "Bu şarkı zaten çalma listesinde");
   const recent = await c.env.DB.prepare(
     "SELECT COUNT(*) AS n FROM song_adds WHERE guest_id = ? AND created_at > datetime('now', '-1 hour')",
   )
     .bind(me.id)
     .first<{ n: number }>();
-  if ((recent?.n ?? 0) >= 30) throw new HttpError(429, "Ça fait beaucoup de chansons ! Réessayez plus tard", "That's a lot of songs! Try again later");
+  if ((recent?.n ?? 0) >= 30) throw new HttpError(429, "Ça fait beaucoup de chansons ! Réessayez plus tard", "That's a lot of songs! Try again later", "Çok fazla şarkı oldu! Daha sonra tekrar deneyin");
 
   // Look the track up ourselves rather than trusting the title sent by the browser.
   const t = await spotifyCall(c.env, link, `/tracks/${trackId}?market=FR`);
-  if (t.status === 404 || t.status === 400) throw new HttpError(400, "Chanson introuvable", "Song not found");
-  if (!t.ok) throw new HttpError(502, "Spotify ne répond pas, réessayez", "Spotify isn't responding, try again");
+  if (t.status === 404 || t.status === 400) throw new HttpError(400, "Chanson introuvable", "Song not found", "Şarkı bulunamadı");
+  if (!t.ok) throw new HttpError(502, "Spotify ne répond pas, réessayez", "Spotify isn't responding, try again", "Spotify yanıt vermiyor, tekrar deneyin");
   const track = trackSummary((await t.json()) as SpotifyTrack);
 
   const added = await spotifyCall(c.env, link, `/playlists/${link.playlist_id}/items`, {
@@ -1579,8 +1588,8 @@ app.post("/parties/:id/spotify/songs", async (c) => {
     body: JSON.stringify({ uris: [`spotify:track:${trackId}`] }),
   });
   if (added.status === 403)
-    throw new HttpError(502, "Spotify refuse l'ajout. L'hôte doit reconnecter Spotify avec le compte propriétaire de la playlist.", "Spotify refused to add it. The host needs to reconnect Spotify with the account that owns the playlist.");
-  if (!added.ok) throw new HttpError(502, "Spotify n'a pas pu ajouter la chanson, réessayez", "Spotify couldn't add the song, try again");
+    throw new HttpError(502, "Spotify refuse l'ajout. L'hôte doit reconnecter Spotify avec le compte propriétaire de la playlist.", "Spotify refused to add it. The host needs to reconnect Spotify with the account that owns the playlist.", "Spotify şarkıyı eklemeyi reddetti. Ev sahibinin Spotify'ı çalma listesinin sahibi olan hesapla yeniden bağlaması gerekiyor.");
+  if (!added.ok) throw new HttpError(502, "Spotify n'a pas pu ajouter la chanson, réessayez", "Spotify couldn't add the song, try again", "Spotify şarkıyı ekleyemedi, tekrar deneyin");
 
   await c.env.DB.prepare(
     "INSERT OR IGNORE INTO song_adds (id, event_id, guest_id, track_id, title, artists, image) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -1590,12 +1599,12 @@ app.post("/parties/:id/spotify/songs", async (c) => {
   return c.json({ songs: await listSongs(c.env.DB, event.id) }, 201);
 });
 
-app.notFound((c) => c.json({ error: wantsEnglish(c) ? "Not found" : "Introuvable" }, 404));
+app.notFound((c) => c.json({ error: say(c, "Introuvable", "Not found", "Bulunamadı") }, 404));
 
 app.onError((err, c) => {
-  if (err instanceof HttpError) return c.json({ error: wantsEnglish(c) && err.en ? err.en : err.message }, err.status);
+  if (err instanceof HttpError) return c.json({ error: say(c, err.message, err.en, err.tr) }, err.status);
   console.error(err);
-  return c.json({ error: wantsEnglish(c) ? "Something went wrong" : "Une erreur est survenue" }, 500);
+  return c.json({ error: say(c, "Une erreur est survenue", "Something went wrong", "Bir hata oluştu") }, 500);
 });
 
 export default app;
