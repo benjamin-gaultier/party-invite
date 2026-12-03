@@ -253,12 +253,22 @@ iframe.spotify { width: 100%; border: 0; border-radius: 12px; display: block; ba
 .connect-box p { margin: 0; }
 
 /* Event background picture (set by the host). Cards stay opaque so text stays readable. */
+/* The layer reaches half a screen past the top and bottom: on iPhone, pulling past the end of the
+   page drags fixed elements along, and the photo must still be there instead of the bare page color.
+   The photo covers the screen-sized middle (content box); the overhang shows the same photo stretched,
+   which, blurred, continues its colors. The darkening goes 15% → 45% over the screen-sized middle. */
 body.has-bg::before {
   content: "";
   position: fixed;
-  inset: 0;
+  inset: -50vh 0;
+  inset: -50lvh 0;
+  padding: 50vh 0;
+  padding: 50lvh 0;
   z-index: -1;
-  background: linear-gradient(rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.45)), var(--bg-image) center / cover no-repeat;
+  background:
+    linear-gradient(rgba(0, 0, 0, 0.15) 25%, rgba(0, 0, 0, 0.45) 75%),
+    var(--bg-image) center / cover no-repeat content-box,
+    var(--bg-image) center / 100% 100% no-repeat border-box;
 }
 body.has-bg .topbar,
 body.has-bg .container > p.center {
