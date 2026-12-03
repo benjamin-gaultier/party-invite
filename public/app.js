@@ -1048,7 +1048,8 @@ async function renderEvent(eventId) {
 
   if (data.preview) {
     // Token missing or no longer valid: ask for a name.
-    if (identity) forgetIdentity(eventId);
+    // (A removed guest keeps their token: the server recognises it and refuses a new join.)
+    if (identity && !data.preview.removed) forgetIdentity(eventId);
     return renderJoin(eventId, data.preview);
   }
   renderSpace(eventId, data);
@@ -1067,7 +1068,11 @@ function renderJoin(eventId, preview) {
       preview,
       `<p class="hero-invite">${icon("mail")} ${hosts ? (hosts.includes(" et ") ? t("{name} vous invitent à", { name: esc(hosts) }) : t("{name} vous invite à", { name: esc(hosts) })) : t("Vous êtes invité·e à")}</p>`,
     )}
-    ${preview.closed ? `
+    ${preview.removed ? `
+    <div class="card stack center">
+      <p><strong>${t("Vous ne faites plus partie de cet événement.")}</strong></p>
+      <p class="muted small">${t("L'organisateur vous a retiré de la liste des invités. Contactez-le si c'est une erreur.")}</p>
+    </div>` : preview.closed ? `
     <div class="card stack center">
       <p><strong>${t("Cette soirée est passée.")}</strong></p>
       <p class="muted small">${t("Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.")}</p>
@@ -1612,7 +1617,8 @@ function guestMenu(eventId, guests, g, token) {
   dlg.className = "card guest-menu";
   dlg.innerHTML = `
     <h2>${avatar(g.name, "sm")} ${esc(g.name)}</h2>
-    <button data-act="host">${g.isHost ? t("Retirer des hôtes") : `${icon("crown")} ${t("Faire co-hôte")}`}</button>
+    ${g.isOwner ? `<p class="muted small">${icon("crown")} ${t("{name} a créé l'événement : il reste hôte et ne peut pas être retiré.", { name: esc(g.name) })}</p>` : ""}
+    ${g.isOwner ? "" : `<button data-act="host">${g.isHost ? t("Retirer des hôtes") : `${icon("crown")} ${t("Faire co-hôte")}`}</button>
     <h3>${t("Doublon ?")}</h3>
     <p class="muted small">${t("Si {name} est la même personne qu'un autre invité, fusionnez : ses commentaires, réactions, chansons, photos et sa réponse passent sur l'autre, et son lien continue de marcher.", { name: esc(g.name) })}</p>
     <div class="merge-row">
@@ -1623,7 +1629,8 @@ function guestMenu(eventId, guests, g, token) {
       <button class="primary" data-act="merge">${t("Fusionner")}</button>
     </div>
     <button class="link remove-guest" data-act="remove">${icon("trash")} ${t("Retirer {name} de l'événement", { name: esc(g.name) })}</button>
-    <button class="link" data-act="close">${t("Annuler")}</button>`;
+`}
+    <button class="link" data-act="close">${g.isOwner ? t("Fermer") : t("Annuler")}</button>`;
   document.body.append(dlg);
   dlg.addEventListener("close", () => dlg.remove());
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -1638,6 +1645,7 @@ function guestMenu(eventId, guests, g, token) {
   });
   const path = `/parties/${eventId}/guests/${encodeURIComponent(g.id)}`;
   dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
+  if (g.isOwner) return dlg.showModal();
   dlg.querySelector('[data-act="host"]').addEventListener("click", (e) => {
     const makeHost = !g.isHost;
     if (!confirm(makeHost ? t("Faire de {name} un co-hôte ? Il pourra modifier l'événement, les couleurs et la playlist.", { name: g.name }) : t("Retirer {name} des hôtes ?", { name: g.name }))) return;
@@ -1656,7 +1664,7 @@ function guestMenu(eventId, guests, g, token) {
     });
   });
   dlg.querySelector('[data-act="remove"]').addEventListener("click", (e) => {
-    if (!confirm(t("Retirer {name} ? Ses commentaires, réactions, chansons et photos ajoutées seront supprimés. S'il rouvre le lien, il devra rejoindre à nouveau.", { name: g.name }))) return;
+    if (!confirm(t("Retirer {name} ? Ses commentaires, réactions, chansons et photos ajoutées seront supprimés. Il ne pourra plus rejoindre depuis le même navigateur.", { name: g.name }))) return;
     run(e.currentTarget, async () => {
       renderSpace(eventId, await api(path, { method: "DELETE", token }));
       return t("{name} a été retiré", { name: g.name });
@@ -3185,13 +3193,13 @@ function renderEdit(eventId, data) {
       ${extraFields(event)}
       <button class="primary" type="submit">${t("Enregistrer")}</button>
     </form>
-    <section class="card danger-zone stack">
+    ${data.me.isOwner ? `<section class="card danger-zone stack">
       <h2>${t("Supprimer l'événement")}</h2>
       <p class="muted small">${t("L'événement disparaît pour tout le monde : invités, réponses, commentaires et fond. La playlist Spotify, elle, reste sur Spotify. C'est définitif.")}</p>
       <button class="danger" id="delete-event">${icon("trash")} ${t("Supprimer « {title} »", { title: esc(event.title) })}</button>
-    </section>
+    </section>` : ""}
   `;
-  document.getElementById("delete-event").addEventListener("click", (ev) => {
+  document.getElementById("delete-event")?.addEventListener("click", (ev) => {
     const others = data.guests.length - 1;
     const warning =
       t("Supprimer « {title} » pour tout le monde ?", { title: event.title }) +

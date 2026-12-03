@@ -105,6 +105,28 @@ Local test: `node scripts/fake-giphy.mjs`, then
 `npx wrangler dev --var GIPHY_API_KEY:test --var GIPHY_API_URL:http://localhost:8789/v1`
 and `npm run smoke`.
 
+## Safety limits
+
+- **Rate limits** (Cloudflare rate limiting bindings, `ratelimits` in `wrangler.jsonc`), per minute:
+  10 new events and 30 joins per IP, 20 GIF/Spotify searches and 20 comment pictures per guest.
+  Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
+  Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload).
+- **Comment pictures belong to their uploader**: a comment can only carry pictures its author
+  uploaded, so naming someone else's picture can't get it deleted.
+- **The creator stays in charge**: co-hosts have the same powers except that they can't demote
+  or remove the creator (`isOwner`, the oldest host) and can't delete the event.
+- **Removed guests**: their token hashes go to `removed_guests` (migration 0012), so the same
+  browser can't join again and sees "you were removed". A browser with no memory of the event
+  (private window, other phone) can still join with the link; only the after-party closing stops that.
+- **Spotify**: the consent link only works in the browser that asked for it (a short-lived
+  `spotify_state` cookie), and tokens are stored encrypted (AES-GCM, key derived from
+  `SPOTIFY_CLIENT_SECRET`; changing that secret means hosts reconnect).
+- **Headers**: pages get a Content-Security-Policy and friends from `public/_headers`; API
+  responses get `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and HSTS from the Worker.
+  A new external script, font or frame host must be added to the CSP there.
+- **Background picture**: its version number only goes up (stored negative while there is no
+  picture), so a URL browsers cached for a year is never reused for another picture.
+
 ## Deploy to Cloudflare
 
 The production D1 database `party-invite` already exists (its id is in `wrangler.jsonc`)
@@ -145,6 +167,7 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | GET | `/api/parties/:id/comments` | guest | `{comments}` (latest 200, oldest first) |
 | POST | `/api/parties/:id/comments` | guest | `{body}` → `{comments}` |
 | DELETE | `/api/parties/:id/comments/:commentId` | author or host | → `{comments}` |
+| DELETE | `/api/parties/:id` | creator | Delete the event for everyone |
 | GET | `/api/parties/:id/background?v=` | none | The event's background picture |
 | PUT | `/api/parties/:id/background` | host | Raw JPEG/PNG/WebP body (≤ 1 MB) → full event |
 | DELETE | `/api/parties/:id/background` | host | Remove the picture |

@@ -165,8 +165,11 @@ export const EN = {
   "Choisissez avec qui fusionner": "Choose who to merge with",
   "Fusionner {name} dans {into} ? {name} disparaît de la liste.": "Merge {name} into {into}? {name} will disappear from the list.",
   "{name} fusionné avec {into}": "{name} merged with {into}",
-  "Retirer {name} ? Ses commentaires, réactions, chansons et photos ajoutées seront supprimés. S'il rouvre le lien, il devra rejoindre à nouveau.":
-    "Remove {name}? Their comments, reactions, songs and photos will be deleted. If they open the link again, they'll have to join again.",
+  "Retirer {name} ? Ses commentaires, réactions, chansons et photos ajoutées seront supprimés. Il ne pourra plus rejoindre depuis le même navigateur.":
+    "Remove {name}? Their comments, reactions, songs and photos will be deleted. They won't be able to join again from the same browser.",
+  "{name} a créé l'événement : il reste hôte et ne peut pas être retiré.": "{name} created the event: they stay a host and can't be removed.",
+  "Vous ne faites plus partie de cet événement.": "You're no longer part of this event.",
+  "L'organisateur vous a retiré de la liste des invités. Contactez-le si c'est une erreur.": "The organizer removed you from the guest list. Get in touch with them if this is a mistake.",
   "{name} a été retiré": "{name} was removed",
 
   // music

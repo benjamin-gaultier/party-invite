@@ -1,4 +1,5 @@
 import { Hono, type Context } from "hono";
+import { getCookie, setCookie } from "hono/cookie";
 
 type Env = {
   DB: D1Database;
@@ -15,6 +16,11 @@ type Env = {
   GIPHY_API_URL?: string;
   // R2 bucket for the photo album. Without it (or before migration 0009) the album is off.
   PHOTOS?: R2Bucket;
+  // Rate limiters (wrangler.jsonc "ratelimits"). Without them nothing is throttled.
+  RL_CREATE?: RateLimit; // new events, per IP
+  RL_JOIN?: RateLimit; // joining, per IP
+  RL_SEARCH?: RateLimit; // GIF and Spotify searches, per guest
+  RL_UPLOAD?: RateLimit; // pictures in comments, per guest
 };
 type App = { Bindings: Env };
 
@@ -43,6 +49,7 @@ type GuestRow = {
 type Rsvp = "going" | "maybe" | "not_going";
 type CommentRow = { id: string; guest_id: string; name: string; body: string; created_at: string; edited_at?: string };
 
+const GUESTS_PER_EVENT = 500;
 const RSVPS: Rsvp[] = ["going", "maybe", "not_going"];
 const LIMITS = { title: 120, description: 2000, address: 300, name: 40, theme: 200, url: 500, note: 300, comment: 1000 };
 const EVENT_COLS = "id, title, description, date, time, address, theme, playlist_url, playlist_note";
@@ -126,6 +133,14 @@ function urlStr(value: unknown, field: string): string {
   return url.toString();
 }
 
+// Per-minute throttle. `key` is an IP for anonymous calls, a guest id otherwise.
+async function throttle(limiter: RateLimit | undefined, key: string) {
+  if (!limiter) return;
+  const { success } = await limiter.limit({ key });
+  if (!success) throw new HttpError(429, "Trop de demandes d'un coup. Réessayez dans une minute.", "Too many requests at once. Try again in a minute.");
+}
+const clientIp = (c: Context<App>) => c.req.header("CF-Connecting-IP") || "local";
+
 async function body(c: Context<App>): Promise<Record<string, unknown>> {
   try {
     const json = await c.req.json();
@@ -137,7 +152,7 @@ async function body(c: Context<App>): Promise<Record<string, unknown>> {
 
 async function getEvent(db: D1Database, id: string): Promise<EventRow> {
   const row = await db
-    .prepare(`SELECT ${EVENT_COLS}, background_version, color FROM events WHERE id = ?`)
+    .prepare(`SELECT ${EVENT_COLS}, MAX(background_version, 0) AS background_version, color FROM events WHERE id = ?`)
     .bind(id)
     .first<EventRow>();
   if (!row) throw new HttpError(404, "Événement introuvable", "Event not found");
@@ -146,11 +161,34 @@ async function getEvent(db: D1Database, id: string): Promise<EventRow> {
 
 // The guest token travels as a Bearer header; returns null when missing or not
 // a guest of this event.
-async function currentGuest(c: Context<App>, eventId: string): Promise<GuestRow | null> {
+async function tokenHash(c: Context<App>): Promise<string | null> {
   const auth = c.req.header("Authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!token) return null;
-  const hash = await sha256(token);
+  return token ? sha256(token) : null;
+}
+
+// Did a host remove the guest this token belonged to? (migration 0012)
+async function wasRemoved(c: Context<App>, eventId: string): Promise<boolean> {
+  const hash = await tokenHash(c);
+  if (!hash) return false;
+  try {
+    return !!(await c.env.DB.prepare("SELECT 1 FROM removed_guests WHERE token_hash = ? AND event_id = ?").bind(hash, eventId).first());
+  } catch (err) {
+    if (String(err).includes("no such table")) return false;
+    throw err;
+  }
+}
+
+// The event's owner: its creator, i.e. the oldest host. Co-hosts can't remove or demote
+// them, and only they can delete the event.
+async function ownerId(db: D1Database, eventId: string): Promise<string | null> {
+  const row = await db.prepare("SELECT id FROM guests WHERE event_id = ? AND is_host = 1 ORDER BY rowid LIMIT 1").bind(eventId).first<{ id: string }>();
+  return row?.id ?? null;
+}
+
+async function currentGuest(c: Context<App>, eventId: string): Promise<GuestRow | null> {
+  const hash = await tokenHash(c);
+  if (!hash) return null;
   const guest = await c.env.DB.prepare(
     "SELECT id, event_id, name, is_host, rsvp, created_at FROM guests WHERE token_hash = ? AND event_id = ?",
   )
@@ -253,8 +291,8 @@ async function listComments(db: D1Database, eventId: string) {
   return results.map((c) => publicComment(c, likes.get(c.id), c.id === pinnedId));
 }
 
-function publicGuest(g: GuestRow) {
-  return { id: g.id, name: g.name, isHost: g.is_host === 1, rsvp: g.rsvp, plusOnes: parsePlusOnes(g.plus_ones) };
+function publicGuest(g: GuestRow, owner: string | null = null) {
+  return { id: g.id, name: g.name, isHost: g.is_host === 1, isOwner: g.id === owner, rsvp: g.rsvp, plusOnes: parsePlusOnes(g.plus_ones) };
 }
 
 // ---------- plus-ones ----------
@@ -317,10 +355,11 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
   const results = await eventGuests(db, event.id);
   const meRow = results.find((g) => g.id === me.id);
   const max = await plusOnesMax(db, event.id);
+  const owner = await ownerId(db, event.id);
   return {
     event,
-    me: publicGuest(meRow ? { ...meRow, rsvp: me.rsvp, name: me.name } : me),
-    guests: results.map(publicGuest),
+    me: publicGuest(meRow ? { ...meRow, rsvp: me.rsvp, name: me.name } : me, owner),
+    guests: results.map((g) => publicGuest(g, owner)),
     plusOnes: { enabled: max !== null, max: max ?? 0 },
     comments: await listComments(db, event.id),
     spotify: await spotifyStatus(env, event.id),
@@ -332,8 +371,18 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
 
 // ---------- routes ----------
 
+// Security headers for every API response (the pages get theirs from public/_headers).
+app.use("*", async (c, next) => {
+  await next();
+  c.res.headers.set("X-Content-Type-Options", "nosniff");
+  c.res.headers.set("X-Frame-Options", "DENY");
+  c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  c.res.headers.set("Strict-Transport-Security", "max-age=31536000");
+});
+
 // Host creates an event and becomes its first guest.
 app.post("/parties", async (c) => {
+  await throttle(c.env.RL_CREATE, clientIp(c));
   const b = await body(c);
   const event: EventRow = {
     id: randomId(),
@@ -383,7 +432,7 @@ app.get("/parties/:id", async (c) => {
       .first<{ host: string | null; going: number }>(),
   );
   return c.json({
-    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event) },
+    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event), removed: await wasRemoved(c, event.id) },
   });
 });
 
@@ -397,6 +446,7 @@ app.put("/parties/:id/guests/:guestId/host", async (c) => {
   if (guestId === me.id) throw new HttpError(400, "Vous ne pouvez pas changer votre propre rôle", "You can't change your own role");
   const isHost = (await body(c)).isHost;
   if (typeof isHost !== "boolean") throw new HttpError(400, "isHost doit être vrai ou faux", "isHost must be true or false");
+  if (guestId === (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Le créateur de l'événement reste hôte", "The event's creator stays a host");
   const res = await c.env.DB.prepare("UPDATE guests SET is_host = ? WHERE id = ? AND event_id = ?")
     .bind(isHost ? 1 : 0, guestId, event.id)
     .run();
@@ -420,11 +470,21 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
     .bind(dupId, event.id)
     .first<{ id: string; is_host: number; rsvp: Rsvp | null }>();
   if (!dup) throw new HttpError(404, "Invité introuvable", "Guest not found");
+  if (dup.id === (await ownerId(db, event.id))) throw new HttpError(403, "Le créateur de l'événement ne peut pas être retiré", "The event's creator can't be removed");
 
   const intoId = c.req.query("into");
   if (!intoId) {
     const files = await photoKeys(db, event.id, "guest_id = ?", dup.id);
-    await db.prepare("DELETE FROM guests WHERE id = ?").bind(dup.id).run(); // the rest cascades
+    const stmts = [];
+    // Remember their tokens so the same browser can't simply join again (migration 0012).
+    if (await hasTable(db, "removed_guests")) {
+      stmts.push(db.prepare("INSERT OR IGNORE INTO removed_guests (token_hash, event_id) SELECT token_hash, event_id FROM guests WHERE id = ?").bind(dup.id));
+      if (await hasAliases(db)) {
+        stmts.push(db.prepare("INSERT OR IGNORE INTO removed_guests (token_hash, event_id) SELECT token_hash, ?1 FROM guest_aliases WHERE guest_id = ?2").bind(event.id, dup.id));
+      }
+    }
+    stmts.push(db.prepare("DELETE FROM guests WHERE id = ?").bind(dup.id)); // the rest cascades
+    await db.batch(stmts);
     if (files.length && c.env.PHOTOS) c.executionCtx.waitUntil(c.env.PHOTOS.delete(files));
     return c.json(await fullEvent(c.env, event, me));
   }
@@ -484,6 +544,10 @@ function joinClosed(event: EventRow, now = new Date()): boolean {
 app.post("/parties/:id/join", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.", "This party is over: only guests who already joined can open this page.");
+  await throttle(c.env.RL_JOIN, clientIp(c));
+  if (await wasRemoved(c, event.id)) throw new HttpError(403, "L'organisateur vous a retiré de cet événement.", "The organizer removed you from this event.");
+  const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM guests WHERE event_id = ?").bind(event.id).first<{ n: number }>();
+  if ((count?.n ?? 0) >= GUESTS_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'invités.", "This event has reached the maximum number of guests.");
   const name = str((await body(c)).name, "name", LIMITS.name, true);
   const { stmt, guest } = await insertGuest(c.env.DB, event.id, name, false);
   await stmt.run();
@@ -604,12 +668,12 @@ app.patch("/parties/:id", async (c) => {
   return c.json(await fullEvent(c.env, next, me));
 });
 
-// A host or co-host deletes the event for everyone. Guests, comments, background,
+// The owner (creator) deletes the event for everyone; co-hosts can't. Guests, comments, background,
 // Spotify link and song history go with it (ON DELETE CASCADE).
 app.delete("/parties/:id", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
-  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut supprimer l'événement", "Only the host can delete the event");
+  if (me.id !== (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Seul le créateur de l'événement peut le supprimer", "Only the event's creator can delete it");
   await c.env.DB.prepare("DELETE FROM events WHERE id = ?").bind(event.id).run();
   // The photo files aren't in D1, so they don't cascade: remove everything under the event's prefix.
   if (c.env.PHOTOS) c.executionCtx.waitUntil(deletePrefix(c.env.PHOTOS, `${event.id}/`));
@@ -656,6 +720,7 @@ app.post("/parties/:id/comments", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   const text = str((await body(c)).body, "body", LIMITS.comment, true);
+  await requireOwnImages(c.env, event.id, commentImageIds(text), me.id);
   const recent = await c.env.DB.prepare(
     "SELECT COUNT(*) AS n FROM comments WHERE guest_id = ? AND created_at > datetime('now', '-1 minute')",
   )
@@ -698,8 +763,9 @@ app.put("/parties/:id/comments/:commentId/like", async (c) => {
 // as a "[gif:ID]" line; the app turns it into an image from media.giphy.com.
 app.get("/parties/:id/gifs", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
-  await requireGuest(c, event.id);
+  const me = await requireGuest(c, event.id);
   if (!c.env.GIPHY_API_KEY) throw new HttpError(503, "Les GIFs ne sont pas activés", "GIFs aren't enabled");
+  await throttle(c.env.RL_SEARCH, me.id);
   const q = (c.req.query("q") || "").trim().slice(0, 50);
   const base = c.env.GIPHY_API_URL || "https://api.giphy.com/v1";
   const params = new URLSearchParams({ api_key: c.env.GIPHY_API_KEY, limit: "24", rating: "pg-13", lang: "fr" });
@@ -740,8 +806,10 @@ app.patch("/parties/:id/comments/:commentId", async (c) => {
   const text = str((await body(c)).body, "body", LIMITS.comment, true);
   // Pictures dropped from the comment are deleted from storage.
   const kept = new Set(commentImageIds(text));
-  const dropped = commentImageIds(row.body).filter((id) => !kept.has(id));
-  if (dropped.length && c.env.PHOTOS) c.executionCtx.waitUntil(c.env.PHOTOS.delete(dropped.map((id) => commentImageKey(event.id, id))));
+  const before = commentImageIds(row.body);
+  await requireOwnImages(c.env, event.id, [...kept].filter((id) => !before.includes(id)), me.id);
+  const dropped = before.filter((id) => !kept.has(id));
+  c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, dropped, row.guest_id));
   await c.env.DB.prepare("UPDATE comments SET body = ?, edited_at = datetime('now') WHERE id = ?").bind(text, commentId).run();
   return c.json({ comments: await listComments(c.env.DB, event.id) });
 });
@@ -776,8 +844,7 @@ app.delete("/parties/:id/comments/:commentId", async (c) => {
   if (row.guest_id !== me.id && me.is_host !== 1) throw new HttpError(403, "Vous ne pouvez supprimer que vos propres commentaires", "You can only delete your own comments");
   await c.env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(c.req.param("commentId")).run();
   // Pictures attached to the comment live in R2 only: remove them too.
-  const keys = commentImageIds(row.body).map((id) => commentImageKey(event.id, id));
-  if (keys.length && c.env.PHOTOS) c.executionCtx.waitUntil(c.env.PHOTOS.delete(keys));
+  c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, commentImageIds(row.body), row.guest_id));
   return c.json({ comments: await listComments(c.env.DB, event.id) });
 });
 
@@ -872,7 +939,7 @@ app.put("/parties/:id/background", async (c) => {
   await c.env.DB.batch([
     c.env.DB.prepare("INSERT OR REPLACE INTO event_backgrounds (event_id, mime, data) VALUES (?, ?, ?)").bind(event.id, mime, data),
     c.env.DB.prepare(
-      "UPDATE events SET background_version = background_version + 1, updated_at = datetime('now') WHERE id = ?",
+      "UPDATE events SET background_version = ABS(background_version) + 1, updated_at = datetime('now') WHERE id = ?",
     ).bind(event.id),
   ]);
   return c.json(await fullEvent(c.env, await getEvent(c.env.DB, event.id), me));
@@ -884,7 +951,9 @@ app.delete("/parties/:id/background", async (c) => {
   if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer l'image de fond", "Only the host can change the background picture");
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM event_backgrounds WHERE event_id = ?").bind(event.id),
-    c.env.DB.prepare("UPDATE events SET background_version = 0, updated_at = datetime('now') WHERE id = ?").bind(event.id),
+    // Stored negative = no picture. The counter is kept so the next picture gets a new URL
+    // (the old one is cached by browsers for a year).
+    c.env.DB.prepare("UPDATE events SET background_version = -ABS(background_version), updated_at = datetime('now') WHERE id = ?").bind(event.id),
   ]);
   return c.json(await fullEvent(c.env, { ...event, background_version: 0 }, me));
 });
@@ -1062,11 +1131,66 @@ function commentImageIds(body: string): string[] {
   return [...body.matchAll(/^\[img:([A-Za-z0-9_-]{8,40}):\d+x\d+\]$/gm)].map((m) => m[1]);
 }
 
+// Each file remembers who uploaded it (customMetadata.guest). A comment may only carry
+// pictures its author uploaded, so naming someone else's picture can't get it deleted.
+async function requireOwnImages(env: Env, eventId: string, ids: string[], guestId: string) {
+  if (!ids.length) return;
+  if (ids.length > 10) throw new HttpError(400, "Trop d'images dans ce commentaire", "Too many images in this comment");
+  const bucket = requireBucket(env);
+  const heads = await Promise.all(ids.map((id) => bucket.head(commentImageKey(eventId, id))));
+  if (heads.some((h) => h?.customMetadata?.guest !== guestId)) throw new HttpError(400, "Image introuvable", "Image not found");
+}
+
+// Deletes the files of a comment being deleted or edited: only those its author uploaded,
+// or whose uploader is gone (a duplicate merged into the author).
+async function deleteCommentImages(env: Env, eventId: string, ids: string[], authorId: string) {
+  if (!ids.length || !env.PHOTOS) return;
+  const keys: string[] = [];
+  for (const id of ids.slice(0, 20)) {
+    const key = commentImageKey(eventId, id);
+    const uploader = (await env.PHOTOS.head(key))?.customMetadata?.guest;
+    if (uploader === undefined) continue;
+    const other = uploader !== authorId && (await env.DB.prepare("SELECT 1 FROM guests WHERE id = ? AND event_id = ?").bind(uploader, eventId).first());
+    if (!other) keys.push(key);
+  }
+  if (keys.length) await env.PHOTOS.delete(keys);
+}
+
+const COMMENT_IMAGES_PER_HOUR = 60; // per guest
+const COMMENT_IMAGES_PER_EVENT = 3000;
+
+// Enforces the limits above, and cleans up this guest's pictures that never made it into
+// a comment (uploaded over an hour ago, named by no comment).
+async function checkCommentImageQuota(c: Context<App>, bucket: R2Bucket, eventId: string, guestId: string) {
+  let total = 0;
+  const mine: { key: string; uploaded: number }[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: `${eventId}/c/`, cursor, limit: 1000, include: ["customMetadata"] });
+    total += page.objects.length;
+    for (const o of page.objects) if (o.customMetadata?.guest === guestId) mine.push({ key: o.key, uploaded: o.uploaded.getTime() });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  const hourAgo = Date.now() - 3_600_000;
+  const old = mine.filter((o) => o.uploaded < hourAgo);
+  if (old.length) {
+    const { results } = await c.env.DB.prepare("SELECT body FROM comments WHERE event_id = ? AND body LIKE '%[img:%'").bind(eventId).all<{ body: string }>();
+    const used = new Set(results.flatMap((r) => commentImageIds(r.body)));
+    const orphans = old.map((o) => o.key).filter((key) => !used.has(key.slice(key.lastIndexOf("/") + 1)));
+    if (orphans.length) c.executionCtx.waitUntil(bucket.delete(orphans));
+    total -= orphans.length;
+  }
+  if (mine.length - old.length >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit");
+  if (total >= COMMENT_IMAGES_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'images", "This event has reached the maximum number of images");
+}
+
 // Upload one picture (raw bytes, Content-Type image/jpeg|webp|gif). Returns its id.
 app.post("/parties/:id/comment-images", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   const bucket = requireBucket(c.env);
+  await throttle(c.env.RL_UPLOAD, me.id);
+  await checkCommentImageQuota(c, bucket, event.id, me.id);
   const mime = (c.req.header("Content-Type") ?? "").split(";")[0].trim();
   if (!COMMENT_IMAGE_TYPES.includes(mime)) throw new HttpError(415, "Format non pris en charge (photo ou GIF)", "Unsupported format (photo or GIF)");
   const bytes = new Uint8Array(await c.req.arrayBuffer());
@@ -1147,14 +1271,54 @@ const spotifyApi = (env: Env) => env.SPOTIFY_API_URL || "https://api.spotify.com
 const spotifyAccounts = (env: Env) => env.SPOTIFY_ACCOUNTS_URL || "https://accounts.spotify.com";
 const spotifyEnabled = (env: Env) => !!(env.SPOTIFY_CLIENT_ID && env.SPOTIFY_CLIENT_SECRET);
 const now = () => Math.floor(Date.now() / 1000);
+const STATE_COOKIE = "spotify_state";
 
 function playlistIdFromUrl(url: string): string | null {
   const m = url.match(/^https:\/\/open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/([A-Za-z0-9]+)/);
   return m ? m[1] : null;
 }
 
-async function getLink(db: D1Database, eventId: string) {
-  return db.prepare("SELECT * FROM spotify_links WHERE event_id = ?").bind(eventId).first<SpotifyLink>();
+// Spotify tokens are encrypted in D1 (AES-GCM) with a key derived from the app's client
+// secret, so a copy of the database alone doesn't give access to hosts' Spotify accounts.
+async function tokenKey(env: Env): Promise<CryptoKey> {
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`party-invite:spotify-tokens:${env.SPOTIFY_CLIENT_SECRET}`));
+  return crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+
+async function seal(env: Env, text: string): Promise<string> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await tokenKey(env), new TextEncoder().encode(text)));
+  return "enc:" + btoa(String.fromCharCode(...iv, ...data));
+}
+
+// Rows saved before encryption hold the token as is; they are sealed at the next refresh.
+// "" when it can't be read (client secret changed): the host then has to reconnect.
+async function unseal(env: Env, stored: string): Promise<string> {
+  if (!stored.startsWith("enc:")) return stored;
+  try {
+    const bytes = Uint8Array.from(atob(stored.slice(4)), (ch) => ch.charCodeAt(0));
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12) }, await tokenKey(env), bytes.slice(12));
+    return new TextDecoder().decode(plain);
+  } catch {
+    return "";
+  }
+}
+
+// The link with its tokens readable (they are sealed in the database).
+async function getLink(env: Env, eventId: string) {
+  const link = await env.DB.prepare("SELECT * FROM spotify_links WHERE event_id = ?").bind(eventId).first<SpotifyLink>();
+  if (!link) return null;
+  const legacy = !link.access_token.startsWith("enc:");
+  link.access_token = await unseal(env, link.access_token);
+  link.refresh_token = await unseal(env, link.refresh_token);
+  if (legacy) await saveTokens(env, link);
+  return link;
+}
+
+async function saveTokens(env: Env, link: SpotifyLink) {
+  await env.DB.prepare("UPDATE spotify_links SET access_token = ?, refresh_token = ?, expires_at = ? WHERE event_id = ?")
+    .bind(await seal(env, link.access_token), await seal(env, link.refresh_token), link.expires_at, link.event_id)
+    .run();
 }
 
 async function listSongs(db: D1Database, eventId: string) {
@@ -1180,7 +1344,7 @@ async function listSongs(db: D1Database, eventId: string) {
 
 async function spotifyStatus(env: Env, eventId: string) {
   if (!spotifyEnabled(env)) return { enabled: false, connected: false, accountName: "", songs: [] };
-  const link = await getLink(env.DB, eventId);
+  const link = await getLink(env, eventId);
   return {
     enabled: true,
     connected: !!link,
@@ -1222,15 +1386,13 @@ async function spotifyCall(env: Env, link: SpotifyLink, path: string, init: Requ
   link.expires_at = now() + fresh.expires_in;
   if (fresh.refresh_token) link.refresh_token = fresh.refresh_token;
   // During the OAuth callback the link isn't saved yet; this update is then a no-op.
-  await env.DB.prepare("UPDATE spotify_links SET access_token = ?, refresh_token = ?, expires_at = ? WHERE event_id = ?")
-    .bind(link.access_token, link.refresh_token, link.expires_at, link.event_id)
-    .run();
+  await saveTokens(env, link);
   return send(link.access_token);
 }
 
 async function requireLink(c: Context<App>, eventId: string) {
   if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site");
-  const link = await getLink(c.env.DB, eventId);
+  const link = await getLink(c.env, eventId);
   if (!link) throw new HttpError(409, "L'hôte n'a pas encore connecté Spotify", "The host hasn't connected Spotify yet");
   return link;
 }
@@ -1262,6 +1424,9 @@ app.post("/parties/:id/spotify/connect", async (c) => {
       now(),
     ),
   ]);
+  // Ties the consent link to this browser: the callback only accepts the state if the same
+  // browser comes back with it, so the link is useless when sent to someone else.
+  setCookie(c, STATE_COOKIE, state, { path: "/api/spotify", maxAge: 900, httpOnly: true, sameSite: "Lax", secure: new URL(c.req.url).protocol === "https:" });
   const url = new URL(`${spotifyAccounts(c.env)}/authorize`);
   url.search = new URLSearchParams({
     client_id: c.env.SPOTIFY_CLIENT_ID!,
@@ -1282,6 +1447,8 @@ app.get("/spotify/callback", async (c) => {
   if (!row || row.created_at < now() - 900) return c.redirect("/?spotify=expired");
   await c.env.DB.prepare("DELETE FROM spotify_states WHERE state = ?").bind(state).run();
   const back = (result: string) => c.redirect(`/e/${row.event_id}?spotify=${result}`);
+  if (getCookie(c, STATE_COOKIE) !== state) return back("error"); // not the browser that started
+  setCookie(c, STATE_COOKIE, "", { path: "/api/spotify", maxAge: 0 });
 
   const code = c.req.query("code");
   if (!code || c.req.query("error")) return back("cancelled");
@@ -1332,7 +1499,7 @@ app.get("/spotify/callback", async (c) => {
        (event_id, guest_id, playlist_id, account_name, access_token, refresh_token, expires_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(link.event_id, link.guest_id, link.playlist_id, link.account_name, link.access_token, link.refresh_token, link.expires_at)
+    .bind(link.event_id, link.guest_id, link.playlist_id, link.account_name, await seal(c.env, link.access_token), await seal(c.env, link.refresh_token), link.expires_at)
     .run();
   return back("connected");
 });
@@ -1347,7 +1514,8 @@ app.delete("/parties/:id/spotify", async (c) => {
 
 app.get("/parties/:id/spotify/search", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
-  await requireGuest(c, event.id);
+  const me = await requireGuest(c, event.id);
+  await throttle(c.env.RL_SEARCH, me.id);
   const q = str(c.req.query("q"), "q", 100, true);
   const link = await requireLink(c, event.id);
   const res = await spotifyCall(c.env, link, `/search?${new URLSearchParams({ q, type: "track", limit: "10", market: "FR" })}`);

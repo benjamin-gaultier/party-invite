@@ -15,10 +15,16 @@ async function call(path, { method = "GET", body, token } = {}) {
   return { status: res.status, data: await res.json().catch(() => null) };
 }
 // Follows the OAuth dance by hand: our connect URL -> fake authorize -> our callback.
-async function connect(eventId, token) {
-  const { data } = await call(`/parties/${eventId}/spotify/connect`, { method: "POST", token });
-  const toCallback = (await fetch(data.url, { redirect: "manual" })).headers.get("location");
-  return (await fetch(toCallback, { redirect: "manual" })).headers.get("location");
+// `sameBrowser: false` plays someone else opening the host's consent link (no cookie).
+async function connect(eventId, token, sameBrowser = true) {
+  const res = await fetch(`${base}/api/parties/${eventId}/spotify/connect`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
+  const cookie = (res.headers.get("set-cookie") || "").split(";")[0];
+  const { url } = await res.json();
+  // wrangler dev answers as the production domain (wrangler.jsonc routes), so keep only the
+  // path and query of the callback and stay on the server under test.
+  const loc = new URL((await fetch(url, { redirect: "manual" })).headers.get("location"));
+  const toCallback = base + loc.pathname + loc.search;
+  return (await fetch(toCallback, { redirect: "manual", headers: sameBrowser ? { Cookie: cookie } : {} })).headers.get("location");
 }
 
 const { data: created } = await call("/parties", { method: "POST", body: { title: "Soirée", date: "2030-06-01", hostName: "Banu" } });
@@ -31,6 +37,8 @@ check("spotify enabled, not connected yet", full.spotify.enabled && !full.spotif
 check("guest cannot connect spotify", (await call(`/parties/${eventId}/spotify/connect`, { method: "POST", token: guest.token })).status === 403);
 check("search before connecting -> 409", (await call(`/parties/${eventId}/spotify/search?q=piaf`, { token: guest.token })).status === 409);
 
+check("consent link opened in another browser is refused", (await connect(eventId, host.token, false)) === `/e/${eventId}?spotify=error`);
+check("still not connected after that", !(await call(`/parties/${eventId}`, { token: host.token })).data.spotify.connected);
 const landed = await connect(eventId, host.token);
 check("callback lands back on the event", landed === `/e/${eventId}?spotify=connected`);
 full = (await call(`/parties/${eventId}`, { token: guest.token })).data;
