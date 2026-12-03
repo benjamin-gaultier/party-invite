@@ -136,6 +136,34 @@ npm run smoke:limits   # rate limits; run it last (it uses up the quota for a mi
 npm run typecheck
 ```
 
+## Tests
+
+```sh
+npm test               # everything below, about a minute; needs Node 22.18 or newer
+```
+
+`npm test` (`scripts/test-all.mjs`) runs, in this order, and lists the failed steps at the end
+(exit code 1 when there is one):
+
+1. `tsc` type check of `src/`, and `node --check` of `public/app.js` and `public/i18n.js`.
+2. Translations (`npm run check:i18n`): every French text written in a `t("…")` / `tn(…)` call
+   of `public/app.js` has an English and a Turkish entry, both maps have the same keys, and
+   each translation keeps its placeholders, HTML tags and edge spaces. Text that reaches `t()`
+   through a variable (`RSVP_LABELS`, `CARDS`…) is not seen by the first rule. An exception
+   made on purpose goes in `ALLOWED` in `scripts/check-i18n.mjs`.
+3. The calendar file builder (`npm run test:ics`, unit checks of `src/ics.ts`).
+4. The four smoke scripts (`smoke`, `smoke-spotify`, `smoke-photos`, then `smoke-limits`), each
+   against its own `wrangler dev` with an empty database (migrations applied), plus the fake
+   Spotify and GIPHY. A server per script because rate limits are counted per IP and every
+   local request has the same one: sharing a server, one script would use up the next one's quota.
+
+It needs no Cloudflare account, no secret and no network. It picks free ports and keeps its data
+in a temporary folder, so it can run while `npm run dev` is open and leaves your local database
+alone; servers and temporary files are removed at the end, also after Ctrl+C.
+
+GitHub Actions runs `npm ci` and `npm test` on every pull request and on every push to `main`
+(`.github/workflows/test.yml`). There is no browser test yet: the pages themselves are checked by hand.
+
 ## Spotify (guests add songs from the app)
 
 The host connects their Spotify account once from the event page. Guests then search

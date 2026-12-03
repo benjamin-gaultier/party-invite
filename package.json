@@ -8,11 +8,15 @@
     "db:migrate:remote": "wrangler d1 migrations apply party-invite --remote",
     "deploy": "wrangler d1 migrations apply party-invite --remote && wrangler deploy",
     "typecheck": "tsc",
+    "test": "node scripts/test-all.mjs",
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "test:ics": "node scripts/test-ics.mjs",
     "smoke": "node scripts/smoke.mjs",
     "smoke:spotify": "node scripts/smoke-spotify.mjs",
     "smoke:photos": "node scripts/smoke-photos.mjs",
     "smoke:limits": "node scripts/smoke-limits.mjs",
-    "fake-spotify": "node scripts/fake-spotify.mjs"
+    "fake-spotify": "node scripts/fake-spotify.mjs",
+    "fake-giphy": "node scripts/fake-giphy.mjs"
   },
   "dependencies": {
     "hono": "^4.13.12"

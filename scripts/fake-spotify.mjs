@@ -1,8 +1,10 @@
 // A tiny stand-in for Spotify's accounts + Web API, for local tests only.
-// Usage: node scripts/fake-spotify.mjs  (listens on :8788)
+// Usage: node scripts/fake-spotify.mjs  (listens on :8788, or on $PORT)
 // then: npx wrangler dev --var SPOTIFY_CLIENT_ID:test --var SPOTIFY_CLIENT_SECRET:test \
 //   --var SPOTIFY_API_URL:http://localhost:8788/v1 --var SPOTIFY_ACCOUNTS_URL:http://localhost:8788
 import http from "node:http";
+
+const port = Number(process.env.PORT) || 8788;
 
 const added = [];
 const tracks = {
@@ -55,4 +57,4 @@ http
     }
     json(404, { error: "unknown " + p });
   })
-  .listen(8788, () => console.log("fake spotify on :8788"));
+  .listen(port, () => console.log(`fake spotify on :${port}`));

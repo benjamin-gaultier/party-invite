@@ -1,0 +1,30 @@
+# Runs every check (`npm test`, see scripts/test-all.mjs) on each pull request and on main.
+# Everything is local to the runner: no Cloudflare account, no secret.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the previous one. Runs on main all finish.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: npm test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22 # wrangler needs 22; the calendar test needs 22.18 or newer
+          cache: npm
+      - run: npm ci
+      - run: npm test

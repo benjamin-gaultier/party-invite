@@ -1,6 +1,7 @@
 // End-to-end check of "guests add songs from the app" against wrangler dev + scripts/fake-spotify.mjs.
+// Usage: npm run smoke:spotify [baseUrl [fakeSpotifyUrl]]
 const base = process.argv[2] || "http://localhost:8787";
-const fake = "http://localhost:8788";
+const fake = process.argv[3] || "http://localhost:8788";
 let failed = 0;
 const check = (label, cond) => {
   console.log(`${cond ? "ok  " : "FAIL"} ${label}`);

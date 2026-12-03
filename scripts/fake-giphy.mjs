@@ -1,7 +1,9 @@
 // A tiny stand-in for GIPHY's search API, for local tests only.
-// Usage: node scripts/fake-giphy.mjs  (listens on :8789)
+// Usage: node scripts/fake-giphy.mjs  (listens on :8789, or on $PORT)
 // then: npx wrangler dev --var GIPHY_API_KEY:test --var GIPHY_API_URL:http://localhost:8789/v1
 import http from "node:http";
+
+const port = Number(process.env.PORT) || 8789;
 
 const ids = ["fakeDance1", "fakeParty2", "fakeParis3", "fakeCheers4", "fakeLol5", "fakeWow6"];
 const gif = (id, title) => ({
@@ -25,4 +27,4 @@ http
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ data }));
   })
-  .listen(8789, () => console.log("fake GIPHY on :8789"));
+  .listen(port, () => console.log(`fake GIPHY on :${port}`));
