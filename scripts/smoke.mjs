@@ -371,6 +371,63 @@ check("missing title -> 400", (await call("/parties", { method: "POST", body: { 
   check("POST to an event page is refused", (await fetch(`${base}/e/${id}`, { method: "POST" })).status === 405);
 }
 
+// ---------- add to calendar (.ics through a short-lived download ticket) ----------
+{
+  const title = "Fête d'été, chez Zoé; 🎉🥳 \\o/";
+  const description = "Apportez :\n- une bouteille, des chips\n- un maillot; une serviette 🏊‍♀️\n" + "Très long texte à plier. ".repeat(12);
+  const made = await call("/parties", { method: "POST", body: { title, date: "2030-07-13", time: "21:30", address: "12 rue Secrète, 75011 Paris", description, hostName: "Zoé" } });
+  const id = made.data.eventId;
+  const hostToken = made.data.guest.token;
+  const ticketFor = (token) => call(`/parties/${id}/calendar`, { method: "POST", token });
+  check("calendar ticket needs a guest", (await ticketFor()).status === 401 && (await ticketFor("nope")).status === 401);
+  const ticket = await ticketFor(hostToken);
+  check("calendar ticket -> 201 with a link that carries no token", ticket.status === 201 && ticket.data.url.startsWith(`/api/parties/${id}/calendar.ics?ticket=`) && !ticket.data.url.includes(hostToken) && !ticket.data.url.includes(made.data.guest.id));
+  const res = await fetch(base + ticket.data.url);
+  const raw = Buffer.from(await res.arrayBuffer());
+  const ics = raw.toString("utf8");
+  check("calendar file -> 200 text/calendar, not cached, named after the title", res.status === 200 && res.headers.get("content-type") === "text/calendar; charset=utf-8" && /no-store/.test(res.headers.get("cache-control") || "") && res.headers.get("content-disposition") === 'inline; filename="fete-d-ete-chez-zoe-o.ics"' && res.headers.get("x-content-type-options") === "nosniff");
+  check("CRLF line endings only", ics.endsWith("END:VCALENDAR\r\n") && !/[^\r]\n/.test(ics) && !/\r(?!\n)/.test(ics));
+  const physical = ics.split("\r\n").slice(0, -1);
+  check("no line over 75 octets, some lines folded", physical.every((l) => Buffer.byteLength(l) <= 75) && physical.some((l) => l.startsWith(" ")));
+  check("folding never cuts a character", !raw.toString("utf8").includes("\ufffd") && physical.every((l) => !Buffer.from(l).toString("utf8").includes("\ufffd")));
+  const lines = ics.replace(/\r\n /g, "").split("\r\n"); // unfolded
+  const vevent = lines.slice(lines.indexOf("BEGIN:VEVENT"), lines.indexOf("END:VEVENT"));
+  const prop = (name) => vevent.find((l) => l.startsWith(name + ":") || l.startsWith(name + ";"));
+  const text = (name) => prop(name).slice(prop(name).indexOf(":") + 1).replace(/\\([\\;,nN])/g, (_, ch) => (ch === "n" || ch === "N" ? "\n" : ch));
+  check("calendar and event are well formed", lines[0] === "BEGIN:VCALENDAR" && lines[1] === "VERSION:2.0" && lines.some((l) => l.startsWith("PRODID:")) && ["VEVENT", "VTIMEZONE", "DAYLIGHT", "STANDARD"].every((b) => lines.filter((l) => l === `BEGIN:${b}`).length === 1 && lines.filter((l) => l === `END:${b}`).length === 1));
+  check("UID from the event id, DTSTAMP in UTC", prop("UID") === `UID:${id}@partyinvite.app` && /^DTSTAMP:\d{8}T\d{6}Z$/.test(prop("DTSTAMP")));
+  check("Paris wall-clock start, 4 hours, past midnight", prop("DTSTART") === "DTSTART;TZID=Europe/Paris:20300713T213000" && prop("DTEND") === "DTEND;TZID=Europe/Paris:20300714T013000" && lines.includes("TZID:Europe/Paris"));
+  check("title escaped (comma, semicolon, backslash) and read back intact", prop("SUMMARY") === "SUMMARY:Fête d'été\\, chez Zoé\\; 🎉🥳 \\\\o/" && text("SUMMARY") === title);
+  check("address escaped and read back intact", text("LOCATION") === "12 rue Secrète, 75011 Paris" && prop("LOCATION").includes("Secrète\\, 75011"));
+  const link = text("URL");
+  check("URL is the event link, nothing more", new RegExp(`^https?://[^/]+/e/${id}$`).test(link));
+  check("description: details with line breaks, then the event link", text("DESCRIPTION") === `${description.trim()}\n\n${link}` && prop("DESCRIPTION").includes("Apportez :\\n- une bouteille\\, des chips\\n"));
+  check("no token, guest id or personal link in the file", ![hostToken, made.data.guest.id, "#k=", "ticket"].some((x) => ics.includes(x)));
+
+  const again = await fetch(base + ticket.data.url);
+  check("the same event gives the same UID again", again.status === 200 && (await again.text()).includes(`UID:${id}@partyinvite.app`));
+  for (let i = 0; i < 3; i++) await fetch(base + ticket.data.url);
+  check("a ticket stops working after 5 downloads", (await fetch(base + ticket.data.url)).status === 403);
+  check("wrong, missing or foreign ticket -> 403", (await fetch(`${base}/api/parties/${id}/calendar.ics?ticket=${"a".repeat(32)}`)).status === 403 && (await fetch(`${base}/api/parties/${id}/calendar.ics`)).status === 403 && (await fetch(`${base}/api/parties/${id}/calendar.ics?ticket=${encodeURIComponent(hostToken)}`)).status === 403);
+  const second = (await call("/parties", { method: "POST", body: { title: "Autre", date: "2030-07-14", hostName: "Max" } })).data;
+  const other = await call(`/parties/${second.eventId}/calendar`, { method: "POST", token: second.guest.token });
+  check("a ticket of another event doesn't open this one", other.status === 201 && (await fetch(base + other.data.url.replace(second.eventId, id))).status === 403 && (await fetch(base + other.data.url)).status === 200);
+  check("a guest of another event gets no ticket here", (await ticketFor(second.guest.token)).status === 401);
+  check("unknown event -> 404", (await fetch(`${base}/api/parties/nope/calendar.ics?ticket=${"a".repeat(32)}`)).status === 404);
+
+  // Winter time, and an event without a time: a whole day, ending the next day (here across a year end).
+  const fileAfter = async (patch) => {
+    await call(`/parties/${id}`, { method: "PATCH", body: patch, token: hostToken });
+    const t = await ticketFor(hostToken);
+    return (await (await fetch(base + t.data.url)).text()).replace(/\r\n /g, "").split("\r\n");
+  };
+  const winter = await fileAfter({ date: "2030-12-31", time: "22:00" });
+  check("winter date: same wall clock, end on the next day and year", winter.includes("DTSTART;TZID=Europe/Paris:20301231T220000") && winter.includes("DTEND;TZID=Europe/Paris:20310101T020000"));
+  const allDay = await fileAfter({ date: "2030-12-31", time: "", address: "", description: "" });
+  check("no time: all-day event, no time zone block, no LOCATION", allDay.includes("DTSTART;VALUE=DATE:20301231") && allDay.includes("DTEND;VALUE=DATE:20310101") && !allDay.includes("BEGIN:VTIMEZONE") && !allDay.some((l) => l.startsWith("LOCATION")));
+  check("no details: the description is just the link", allDay.some((l) => /^DESCRIPTION:https?:\/\/[^/]+\/e\/[\w-]+$/.test(l)));
+}
+
 const spa = await fetch(base + `/e/${eventId}`);
 check("event URL serves the app", spa.status === 200 && (await spa.text()).includes("app.js"));
 

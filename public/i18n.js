@@ -383,6 +383,14 @@ export const EN = {
   "{n} invités perdront l'accès.": "{n} guests will lose access.",
   "Cette action est définitive.": "This can't be undone.",
   "Événement supprimé": "Event deleted",
+
+  // add to calendar
+  "Ajouter au calendrier": "Add to calendar",
+  "Calendrier du téléphone": "Phone calendar",
+  "Apple, Outlook, Samsung… : ouvre ou télécharge un fichier .ics.": "Apple, Outlook, Samsung…: opens or downloads an .ics file.",
+  "Google Agenda": "Google Calendar",
+  "L'heure de fin n'est pas connue : {n} heures sont prévues, à ajuster dans votre calendrier.":
+    "The end time isn't known: {n} hours are set aside, adjust it in your calendar.",
 };
 
 // Turkish. Names are kept out of case endings ("{name} ile", "{name} adlı kişiyi") so that
@@ -765,4 +773,12 @@ export const TR = {
   "{n} invités perdront l'accès.": "{n} davetli erişimini kaybedecek.",
   "Cette action est définitive.": "Bu işlem geri alınamaz.",
   "Événement supprimé": "Etkinlik silindi",
+
+  // add to calendar
+  "Ajouter au calendrier": "Takvime ekle",
+  "Calendrier du téléphone": "Telefon takvimi",
+  "Apple, Outlook, Samsung… : ouvre ou télécharge un fichier .ics.": "Apple, Outlook, Samsung…: bir .ics dosyası açar veya indirir.",
+  "Google Agenda": "Google Takvim",
+  "L'heure de fin n'est pas connue : {n} heures sont prévues, à ajuster dans votre calendrier.":
+    "Bitiş saati bilinmiyor: {n} saat ayrıldı, takviminizde düzeltebilirsiniz.",
 };

@@ -1,5 +1,6 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
+import { buildIcs, icsFileName } from "./ics";
 
 type Env = {
   DB: D1Database;
@@ -149,6 +150,7 @@ const RATES = {
   join: [30, 60], // joining, per IP
   search: [20, 60], // GIF and Spotify searches, per guest
   upload: [20, 60], // pictures in comments, per guest
+  calendar: [20, 60], // "add to calendar" files, per guest
   giphy: [80, 3600], // calls to GIPHY for the whole site (its free key allows about 100 an hour)
 } as const;
 
@@ -1644,6 +1646,56 @@ app.post("/parties/:id/spotify/songs", async (c) => {
     .bind(randomId(9), event.id, me.id, trackId, track.title, track.artists, track.image)
     .run();
   return c.json({ songs: await listSongs(c.env.DB, event.id) }, 201);
+});
+
+// ---------- add to calendar (.ics) ----------
+// Phones open a calendar file best from a real link (iOS shows its "add to calendar" sheet for
+// a text/calendar page, not for a file made in the page), and a link can't carry the
+// Authorization header. So the app first asks for a ticket with the guest token, then sends the
+// browser to the file with that ticket in the URL. A ticket is random, tied to one event, good
+// for two minutes and a few downloads (some browsers and download managers ask twice), and it
+// is not the guest token: it can't open the event or do anything else. Only its hash is kept,
+// in rate_limits (bucket = when it ends, count = downloads so far), so no schema change.
+
+const CALENDAR_TICKET_SECONDS = 120;
+const CALENDAR_TICKET_USES = 5;
+const calendarTicketKey = async (eventId: string, ticket: string) => `ics:${(await sha256(`${eventId}:${ticket}`)).slice(0, 40)}`;
+
+app.post("/parties/:id/calendar", async (c) => {
+  const event = await getEvent(c.env.DB, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  await throttle(c, "calendar", me.id); // also makes sure rate_limits exists
+  const ticket = randomId(24);
+  await c.env.DB.prepare("INSERT INTO rate_limits (key, bucket, count) VALUES (?, ?, 0)")
+    .bind(await calendarTicketKey(event.id, ticket), Math.floor(Date.now() / 1000) + CALENDAR_TICKET_SECONDS)
+    .run();
+  return c.json({ url: `/api/parties/${encodeURIComponent(event.id)}/calendar.ics?ticket=${ticket}`, expiresIn: CALENDAR_TICKET_SECONDS }, 201);
+});
+
+app.get("/parties/:id/calendar.ics", async (c) => {
+  const refused = new HttpError(403, "Ce lien de calendrier a expiré. Rouvrez l'événement et réessayez.", "This calendar link has expired. Open the event again and retry.", "Bu takvim bağlantısının süresi doldu. Etkinliği yeniden açıp tekrar deneyin.");
+  const ticket = c.req.query("ticket") ?? "";
+  if (!/^[\w-]{20,64}$/.test(ticket)) throw refused;
+  const event = await getEvent(c.env.DB, c.req.param("id"));
+  let used: { count: number } | null = null;
+  try {
+    used = await c.env.DB.prepare("UPDATE rate_limits SET count = count + 1 WHERE key = ? AND bucket >= ? AND count < ? RETURNING count")
+      .bind(await calendarTicketKey(event.id, ticket), Math.floor(Date.now() / 1000), CALENDAR_TICKET_USES)
+      .first<{ count: number }>();
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+  }
+  if (!used) throw refused;
+  const ics = buildIcs(event, `${new URL(c.req.url).origin}/e/${encodeURIComponent(event.id)}`);
+  if (!ics) throw new HttpError(404, "Introuvable", "Not found", "Bulunamadı");
+  return new Response(ics, {
+    headers: {
+      "Content-Type": "text/calendar; charset=utf-8",
+      // inline: iOS then offers to add the event instead of saving a file; the name is for browsers that download it.
+      "Content-Disposition": `inline; filename="${icsFileName(event.title)}"`,
+      "Cache-Control": "private, no-store",
+    },
+  });
 });
 
 app.notFound((c) => c.json({ error: say(c, "Introuvable", "Not found", "Bulunamadı") }, 404));

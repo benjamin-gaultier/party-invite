@@ -557,6 +557,11 @@ button.link.remove-guest { color: #e5484d; margin-top: 18px; }
 .self-links .link { display: inline-flex; align-items: center; gap: 6px; }
 .personal-dialog .share-row { margin: 12px 0 8px; }
 
+/* "Ajouter au calendrier" dialog: two choices, each with a line of help */
+.calendar-dialog > .btn, .calendar-dialog > button:not(.link) { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; box-sizing: border-box; text-align: center; text-decoration: none; }
+.calendar-dialog > p + .btn { margin-top: 12px; }
+.calendar-dialog .calendar-hint { margin: 6px 0 0; }
+
 /* Quoted replies */
 .quote { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; margin: 4px 0 2px; padding: 4px 10px; text-align: left; border: none; border-left: 3px solid var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 8%, transparent); color: inherit; font-weight: 400; font-size: 0.85rem; line-height: 1.35; }
 .quote strong { color: var(--accent); font-size: 0.8rem; }

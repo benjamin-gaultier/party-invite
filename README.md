@@ -20,6 +20,8 @@ app in French, English and Turkish (FR / EN / TR switch), host-chosen colors and
 
 link previews in chat apps (the event's title, date, host and picture when the link is pasted in WhatsApp, iMessage, Instagram…).
 
+"Ajouter au calendrier" for hosts and guests inside the event (in the address/details card, until the party is over): the phone's calendar through an `.ics` file, or Google Calendar. See "Add to calendar" below.
+
 **Next:** shared checklist/notes and polish.
 
 ## Languages
@@ -103,6 +105,26 @@ tags the home page shows.
 
 To change `share.png`, keep it 1200×630 and under about 300 KB (WhatsApp skips heavy pictures).
 
+## Add to calendar
+
+The dialog offers two choices, both built from the event's Paris wall-clock date and time. With
+a time the event lasts 4 hours (no end time is stored); without one it is an all-day event.
+
+- **Phone calendar (`.ics`)**: `src/ics.ts` builds the file (stable `UID` per event so adding it
+  again updates the entry, `DTSTART;TZID=Europe/Paris` with a `VTIMEZONE` block, escaped text,
+  CRLF, lines folded at 75 octets). The description ends with the event link `/e/<id>`, never a
+  personal link. Phones handle a real `text/calendar` page far better than a file made in the
+  page (iOS shows its "add to calendar" sheet), and a link can't send the `Authorization` header,
+  so the app first asks for a download ticket with the guest token
+  (`POST /api/parties/:id/calendar`) and then sends the browser to
+  `/api/parties/:id/calendar.ics?ticket=…`. A ticket is random, is not the guest token, only
+  opens that one file, lasts 2 minutes and 5 downloads (some browsers ask twice). Only its hash
+  is stored, as a row of `rate_limits`, so there is no migration.
+- **Google Calendar**: a plain link to `calendar.google.com/calendar/render?action=TEMPLATE…`
+  with `dates=` and `ctz=Europe/Paris`, built in the browser (`googleCalendarUrl` in `public/app.js`).
+
+Checks: `npm run smoke` covers the ticket and the file; nothing new is needed in the CSP.
+
 ## Run locally
 
 ```sh
@@ -167,7 +189,7 @@ and `npm run smoke`.
 ## Safety limits
 
 - **Rate limits** (counters in the `rate_limits` table, see `RATES` in `src/index.ts`), per minute:
-  10 new events and 30 joins per IP, 20 GIF/Spotify searches and 20 comment pictures per guest;
+  10 new events and 30 joins per IP, 20 GIF/Spotify searches, 20 comment pictures and 20 calendar files per guest;
   80 calls to GIPHY per hour for the whole site. IPs are hashed, old counters are deleted.
   Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
   Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload).
@@ -231,6 +253,8 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests, joining: {locked}, …}`. Without: `{preview}` for the join screen (`closed`, `locked`, `removed` say why joining is refused) |
 | POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}`. 403 once the party is over (`preview.closed`) or while a host has closed the event to new guests (`preview.locked`) |
 | PUT | `/api/parties/:id/join-settings` | host | `{locked: true \| false}`: close the event to new guests, or reopen it → full event |
+| POST | `/api/parties/:id/calendar` | guest | → `{url, expiresIn}`: a short-lived link to the event's `.ics` file (see "Add to calendar") |
+| GET | `/api/parties/:id/calendar.ics?ticket=` | ticket | The event as a `text/calendar` file. 403 when the ticket is unknown, expired or used up |
 | PUT | `/api/parties/:id/rsvp` | guest | `{status: going \| maybe \| not_going}` |
 | PATCH | `/api/parties/:id/me` | guest | Rename yourself `{name}` |
 | PATCH | `/api/parties/:id` | host | Edit event fields (incl. `theme`, `playlist_url`, `playlist_note`) |

@@ -371,6 +371,47 @@ function eventHero(eventId, ev, extra = "") {
     </header>`;
 }
 
+// ---------- add to calendar ----------
+// Dates and times are Paris wall-clock values (see src/ics.ts, which builds the .ics file the
+// same way): an event with a time lasts 4 hours, one without is an all-day event.
+const CALENDAR_HOURS = 4;
+
+// "20300601T200000/20300602T000000", or "20300601/20300602" for a whole day; null for a broken date.
+function calendarDates(date, time) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || (time && !/^\d{2}:\d{2}$/.test(time))) return null;
+  const [y, m, d] = date.split("-").map(Number);
+  const [hh, mm] = time ? time.split(":").map(Number) : [0, 0];
+  const stamp = (addDays, addHours) => {
+    const at = new Date(Date.UTC(y, m - 1, d + addDays, hh + addHours, mm)).toISOString(); // wall clock, moved as if UTC
+    return time ? at.slice(0, 16).replace(/[-:]/g, "") + "00" : at.slice(0, 10).replace(/-/g, "");
+  };
+  return time ? `${stamp(0, 0)}/${stamp(0, CALENDAR_HOURS)}` : `${stamp(0, 0)}/${stamp(1, 0)}`;
+}
+
+// Google Calendar's "new event" page, filled in. The link in the details is the event's
+// public link, never the personal one.
+function googleCalendarUrl(eventId, ev) {
+  const dates = calendarDates(ev.date, ev.time);
+  if (!dates) return null;
+  const q = new URLSearchParams({ action: "TEMPLATE", text: ev.title, dates, ctz: "Europe/Paris" });
+  if (ev.address) q.set("location", ev.address);
+  q.set("details", [ev.description, shareUrl(eventId)].filter(Boolean).join("\n\n"));
+  return `https://calendar.google.com/calendar/render?${q}`;
+}
+
+// The party is over at noon (Paris time) the day after its date: same rule as joinClosed in src/index.ts.
+function partyOver(date, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return true;
+  const next = new Date(`${date}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value]),
+  );
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}` >= `${next.toISOString().slice(0, 10)} 12:00`;
+}
+
 function mapsUrl(address) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 }
@@ -1377,7 +1418,7 @@ function spaceHtml(eventId, data, identity) {
     }
 
     ${
-      event.address || event.description || me.isHost
+      event.address || event.description || me.isHost || !partyOver(event.date)
         ? `<section data-live="info" data-card="info" class="card event-info">
             ${
               event.address
@@ -1389,6 +1430,7 @@ function spaceHtml(eventId, data, identity) {
                 : ""
             }
             ${event.description ? `<p class="description">${esc(event.description)}</p>` : ""}
+            ${partyOver(event.date) ? "" : `<button class="place-go add-calendar" id="add-calendar">${icon("calendar")} ${t("Ajouter au calendrier")}</button>`}
             ${me.isHost ? `<button class="edit-details" id="edit">${icon("pencil")} ${t("Modifier les détails")}</button>` : ""}
           </section>`
         : ""
@@ -1549,7 +1591,10 @@ function bindLive(key) {
   if (key === "music") setupMusic(eventId, space.data, token);
   if (key === "photos") setupPhotos(eventId, token);
   if (key === "share") setupShare(eventId, token);
-  if (key === "info") el.querySelector("#edit")?.addEventListener("click", () => renderEdit(eventId, space.data));
+  if (key === "info") {
+    el.querySelector("#edit")?.addEventListener("click", () => renderEdit(eventId, space.data));
+    el.querySelector("#add-calendar")?.addEventListener("click", () => calendarDialog(eventId, token));
+  }
   if (key === "guests") {
     for (const btn of el.querySelectorAll("[data-host-toggle]")) {
       btn.addEventListener("click", () => {
@@ -1740,6 +1785,43 @@ function personalLinkDialog(eventId, token) {
     native.hidden = false;
     native.addEventListener("click", () => navigator.share({ title: space.data.event.title, url }).catch(() => {}));
   }
+  dlg.showModal();
+}
+
+// "Ajouter au calendrier": the phone's calendar (an .ics file) or Google Calendar.
+// The .ics comes from the server as a real text/calendar page, which is what phones handle
+// best (iOS shows its "add to calendar" sheet). A link can't send the guest token, so the app
+// first asks for a short-lived download ticket and then sends the browser to the file.
+function calendarDialog(eventId, token) {
+  const { event } = space.data;
+  const google = googleCalendarUrl(eventId, event);
+  const dlg = document.createElement("dialog");
+  dlg.className = "card guest-menu calendar-dialog";
+  dlg.innerHTML = `
+    <h2>${icon("calendar")} ${t("Ajouter au calendrier")}</h2>
+    <p class="small"><strong>${esc(event.title)}</strong><br>${esc(formatWhen(event.date, event.time))}</p>
+    <button class="primary" data-act="ics">${icon("download")} ${t("Calendrier du téléphone")}</button>
+    <p class="muted small calendar-hint">${t("Apple, Outlook, Samsung… : ouvre ou télécharge un fichier .ics.")}</p>
+    ${google ? `<a class="btn" data-act="google" target="_blank" rel="noopener" href="${esc(google)}">${t("Google Agenda")}</a>` : ""}
+    ${event.time ? `<p class="muted small calendar-hint">${t("L'heure de fin n'est pas connue : {n} heures sont prévues, à ajuster dans votre calendrier.", { n: CALENDAR_HOURS })}</p>` : ""}
+    <button class="link" data-act="close">${t("Fermer")}</button>`;
+  document.body.append(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
+  dlg.querySelector('[data-act="google"]')?.addEventListener("click", () => dlg.close());
+  const ics = dlg.querySelector('[data-act="ics"]');
+  ics.addEventListener("click", async () => {
+    ics.disabled = true;
+    try {
+      const { url } = await api(`/parties/${eventId}/calendar`, { method: "POST", token });
+      dlg.close();
+      location.assign(url); // a calendar file, not a page: the app stays open
+    } catch (err) {
+      ics.disabled = false;
+      toast(err.message);
+    }
+  });
   dlg.showModal();
 }
 
