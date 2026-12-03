@@ -47,7 +47,9 @@ Setup (once):
 
 1. Create an app at <https://developer.spotify.com/dashboard> (the owner needs Spotify
    Premium for development-mode apps). Tick **Web API**, add the redirect URI
-   `https://<your-worker-host>/api/spotify/callback` (add preview hosts too if you test there).
+   `https://partyinvite.app/api/spotify/callback`, and also
+   `https://party-invite.<your-subdomain>.workers.dev/api/spotify/callback` so hosts on the
+   old address can still connect (add preview hosts too if you test there).
 2. Under **User Management**, add the Spotify account of every host who will connect
    (max 5 in development mode). Guests don't need to be listed.
 3. Set Worker secrets `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` (dashboard →
@@ -93,7 +95,21 @@ before the deploy that adds theme, playlist and comments.
 Deploys run through **Cloudflare Workers Builds**: in the Cloudflare dashboard,
 Workers & Pages → Create → Import a repository → `party-invite`, keep the default
 deploy command (`npx wrangler deploy`). Every push to `main` then goes live at
-`https://party-invite.<your-subdomain>.workers.dev`.
+**<https://partyinvite.app>** and, still, at `https://party-invite.<your-subdomain>.workers.dev`.
+
+### Domain
+
+`partyinvite.app` is registered with Cloudflare Registrar in the same account. The
+`routes` in `wrangler.jsonc` attach it and `www.partyinvite.app` to the Worker as custom
+domains: the deploy creates their DNS records and HTTPS certificates. A redirect rule
+(dashboard → partyinvite.app → Rules → Redirect Rules, template "Redirect from WWW to
+root") sends `www` to the bare domain.
+
+The `workers.dev` address is kept on purpose. A guest's identity and the "Your events" list
+live in the browser's storage, which belongs to one address. A guest who joined on
+`workers.dev` and later opens the event on `partyinvite.app` has to type their name again
+and shows up as a new guest (the host can merge the duplicate). Share links use the address
+the host is on, so events created on the old address keep sharing old links.
 
 New migrations must be applied to the remote database before (or with) the deploy
 that needs them: `npm run db:migrate:remote` (needs `npx wrangler login`), or
