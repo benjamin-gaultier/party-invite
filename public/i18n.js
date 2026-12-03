@@ -68,8 +68,8 @@ export const EN = {
   "{name} vous invite à": "{name} invites you to",
   "Vous êtes invité·e à": "You're invited to",
   "Cette soirée est passée.": "This party is over.",
-  "Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.":
-    "Only guests who had joined can still open the page. Open the link on the phone or browser you used before, or ask the host.",
+  "Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.":
+    "Only guests who had joined can still open the page. Open your personal link, or the link on the phone or browser you used before. Otherwise, ask the host.",
   "{n} personne vient déjà": "{n} person is already going",
   "{n} personnes viennent déjà": "{n} people are already going",
   "Comment vous appelez-vous ?": "What's your name?",
@@ -133,6 +133,14 @@ export const EN = {
   "Itinéraire": "Directions",
   "Modifier les détails": "Edit details",
   "Changer mon prénom": "Change my name",
+  "Mon lien personnel": "My personal link",
+  "Ce lien ouvre cet événement en tant que vous sur un autre téléphone ou navigateur.": "This link opens this event as you on another phone or browser.",
+  "Gardez-le pour vous : toute personne qui l'a peut agir à votre place.": "Keep it to yourself: anyone who has it can act as you.",
+  "Lien personnel copié": "Personal link copied",
+  "Vous êtes connecté·e en tant que {name}": "You're signed in as {name}",
+  "Ce lien personnel ne fonctionne plus.": "This personal link no longer works.",
+  "Ce navigateur est déjà dans cet événement en tant que {current}. Continuer en tant que {name} ?": "This browser is already in this event as {current}. Continue as {name}?",
+  "Vous êtes encore dans l'événement sur un autre téléphone ou navigateur ? Ouvrez ici votre lien personnel.": "Still in the event on another phone or browser? Open your personal link here.",
 
   // guests
   "Invités": "Guests",
@@ -433,8 +441,8 @@ export const TR = {
   "{name} vous invite à": "{name} sizi davet ediyor:",
   "Vous êtes invité·e à": "Davetlisiniz:",
   "Cette soirée est passée.": "Bu parti sona erdi.",
-  "Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.":
-    "Sayfayı artık yalnızca daha önce katılmış davetliler açabilir. Bağlantıyı daha önce kullandığınız telefondan veya tarayıcıdan açın ya da organizatöre sorun.",
+  "Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.":
+    "Sayfayı artık yalnızca daha önce katılmış davetliler açabilir. Kişisel bağlantınızı açın ya da bağlantıyı daha önce kullandığınız telefondan veya tarayıcıdan açın. Olmazsa organizatöre sorun.",
   "{n} personne vient déjà": "Şimdiden {n} kişi geliyor",
   "{n} personnes viennent déjà": "Şimdiden {n} kişi geliyor",
   "Comment vous appelez-vous ?": "Adınız ne?",
@@ -498,6 +506,14 @@ export const TR = {
   "Itinéraire": "Yol tarifi",
   "Modifier les détails": "Ayrıntıları düzenle",
   "Changer mon prénom": "Adımı değiştir",
+  "Mon lien personnel": "Kişisel bağlantım",
+  "Ce lien ouvre cet événement en tant que vous sur un autre téléphone ou navigateur.": "Bu bağlantı, etkinliği başka bir telefonda veya tarayıcıda sizin adınıza açar.",
+  "Gardez-le pour vous : toute personne qui l'a peut agir à votre place.": "Kimseyle paylaşmayın: bu bağlantıya sahip olan herkes sizin adınıza işlem yapabilir.",
+  "Lien personnel copié": "Kişisel bağlantı kopyalandı",
+  "Vous êtes connecté·e en tant que {name}": "{name} olarak giriş yaptınız",
+  "Ce lien personnel ne fonctionne plus.": "Bu kişisel bağlantı artık çalışmıyor.",
+  "Ce navigateur est déjà dans cet événement en tant que {current}. Continuer en tant que {name} ?": "Bu tarayıcı etkinlikte zaten {current} olarak kayıtlı. {name} olarak devam edilsin mi?",
+  "Vous êtes encore dans l'événement sur un autre téléphone ou navigateur ? Ouvrez ici votre lien personnel.": "Etkinliğe başka bir telefondan veya tarayıcıdan hâlâ girebiliyor musunuz? Kişisel bağlantınızı burada açın.",
 
   // guests
   "Invités": "Davetliler",

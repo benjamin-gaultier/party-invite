@@ -191,6 +191,25 @@ function importFromOldAddress() {
 const MOVING = moveToNewAddress();
 if (!MOVING) importFromOldAddress();
 
+// ---------- personal link ----------
+// /e/<event>#k=<guest token>: opens the event as that guest on another phone or browser.
+// It is built here from the token this browser holds; the fragment never reaches a server.
+
+const PERSONAL_PREFIX = "#k=";
+
+function personalUrl(eventId, token) {
+  return `${shareUrl(eventId)}${PERSONAL_PREFIX}${token}`;
+}
+
+// Takes the token out of the address bar right away, so it doesn't stay in the history or get
+// copied along with the page's address. Returns it only when it looks like a token (base64url).
+function takePersonalToken() {
+  if (!location.hash.startsWith(PERSONAL_PREFIX)) return null;
+  const token = location.hash.slice(PERSONAL_PREFIX.length);
+  history.replaceState(history.state, "", location.pathname + location.search);
+  return /^[A-Za-z0-9_-]{16,128}$/.test(token) ? token : null;
+}
+
 // ---------- api ----------
 
 async function api(path, { method = "GET", body, token } = {}) {
@@ -1044,10 +1063,14 @@ function renderMine() {
 
 // ---------- event page ----------
 
-async function renderEvent(eventId) {
+async function renderEvent(eventId, linkToken) {
   const identity = getIdentity(eventId);
   let data;
   try {
+    if (linkToken && linkToken !== identity?.token) {
+      const done = await openPersonalLink(eventId, linkToken, identity);
+      if (done) return;
+    }
     data = await api(`/parties/${eventId}`, { token: identity?.token });
   } catch (err) {
     return renderMessage(err.status === 404 ? t("Cet événement n'existe pas (ou le lien est incomplet).") : err.message);
@@ -1060,6 +1083,38 @@ async function renderEvent(eventId) {
     return renderJoin(eventId, data.preview);
   }
   renderSpace(eventId, data);
+}
+
+// A personal link was opened: become that guest in this browser when the server knows the token.
+// Returns true when the page has been drawn, false to carry on as if the link were the plain one.
+async function openPersonalLink(eventId, linkToken, identity) {
+  const data = await api(`/parties/${eventId}`, { token: linkToken });
+  if (data.preview) {
+    // Not a guest's token (any more). What this browser already had stays as it was.
+    // A removed guest with nothing else here gets the "you were removed" screen.
+    if (!identity && data.preview.removed) {
+      renderJoin(eventId, data.preview);
+      return true;
+    }
+    toast(t("Ce lien personnel ne fonctionne plus."), 4000);
+    return false;
+  }
+  if (identity?.token && identity.guestId !== data.me.id) {
+    // This browser is already someone else here: ask before switching, if that someone still works.
+    const current = await api(`/parties/${eventId}`, { token: identity.token });
+    if (current.me && current.me.id !== data.me.id) {
+      if (!confirm(t("Ce navigateur est déjà dans cet événement en tant que {current}. Continuer en tant que {name} ?", { current: current.me.name, name: data.me.name }))) {
+        renderSpace(eventId, current);
+        return true;
+      }
+    }
+    forgetIdentity(eventId); // the other guest's notification marker doesn't carry over
+  }
+  const { event, me } = data;
+  setIdentity(eventId, { guestId: me.id, token: linkToken, name: me.name, title: event.title, date: event.date, time: event.time, isHost: me.isHost });
+  renderSpace(eventId, data);
+  toast(t("Vous êtes connecté·e en tant que {name}", { name: me.name }), 4000);
+  return true;
 }
 
 function renderJoin(eventId, preview) {
@@ -1080,10 +1135,11 @@ function renderJoin(eventId, preview) {
     <div class="card stack center">
       <p><strong>${t("Vous ne faites plus partie de cet événement.")}</strong></p>
       <p class="muted small">${t("L'organisateur vous a retiré de la liste des invités. Contactez-le si c'est une erreur.")}</p>
+      <p class="muted small">${t("Vous êtes encore dans l'événement sur un autre téléphone ou navigateur ? Ouvrez ici votre lien personnel.")}</p>
     </div>` : preview.closed ? `
     <div class="card stack center">
       <p><strong>${t("Cette soirée est passée.")}</strong></p>
-      <p class="muted small">${t("Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.")}</p>
+      <p class="muted small">${t("Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.")}</p>
     </div>` : `
     ${preview.going ? `<p class="center muted small going-line">${icon("users")} ${tn(preview.going, "{n} personne vient déjà", "{n} personnes viennent déjà")}</p>` : ""}
     <form id="join" class="card stack" autocomplete="off">
@@ -1394,7 +1450,7 @@ function spaceHtml(eventId, data, identity) {
       </form>
     </section>
 
-    <p class="center small"><button class="link" id="rename">${t("Changer mon prénom")}</button></p>
+    <p class="center small self-links"><button class="link" id="rename">${t("Changer mon prénom")}</button><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button></p>
 
     ${
       me.isHost
@@ -1597,6 +1653,8 @@ function bindFrame() {
     }
   });
 
+  document.getElementById("personal-link").addEventListener("click", () => personalLinkDialog(eventId, token));
+
   if (me.isHost) {
     document.getElementById("copy").addEventListener("click", async () => {
       try {
@@ -1615,6 +1673,42 @@ function bindFrame() {
       );
     }
   }
+}
+
+// "Mon lien personnel": the link that opens this event as me on another phone or browser.
+function personalLinkDialog(eventId, token) {
+  const url = personalUrl(eventId, token);
+  const dlg = document.createElement("dialog");
+  dlg.className = "card guest-menu personal-dialog";
+  dlg.innerHTML = `
+    <h2>${icon("lock")} ${t("Mon lien personnel")}</h2>
+    <p class="small">${t("Ce lien ouvre cet événement en tant que vous sur un autre téléphone ou navigateur.")}</p>
+    <p class="small"><strong>${t("Gardez-le pour vous : toute personne qui l'a peut agir à votre place.")}</strong></p>
+    <div class="share-row">
+      <input readonly value="${esc(url)}" id="personal-url" aria-label="${esc(t("Mon lien personnel"))}">
+      <button class="primary" data-act="copy">${t("Copier")}</button>
+    </div>
+    <button data-act="share" hidden>${t("Partager…")}</button>
+    <button class="link" data-act="close">${t("Fermer")}</button>`;
+  document.body.append(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
+  dlg.querySelector('[data-act="copy"]').addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      dlg.querySelector("#personal-url").select();
+      document.execCommand("copy");
+    }
+    toast(t("Lien personnel copié"));
+  });
+  const native = dlg.querySelector('[data-act="share"]');
+  if (navigator.share) {
+    native.hidden = false;
+    native.addEventListener("click", () => navigator.share({ title: space.data.event.title, url }).catch(() => {}));
+  }
+  dlg.showModal();
 }
 
 // Host menu for one guest: make/unmake co-host, merge a duplicate into someone, or remove.
@@ -3250,8 +3344,9 @@ function route() {
   const match = location.pathname.match(/^\/e\/([A-Za-z0-9_-]+)\/?$/);
   window.scrollTo(0, 0);
   if (match) {
+    const linkToken = takePersonalToken();
     spotifyRedirectNotice();
-    renderEvent(match[1]);
+    renderEvent(match[1], linkToken);
   } else if (/^\/mes-evenements\/?$/.test(location.pathname)) renderMine();
   else renderHome();
 }
