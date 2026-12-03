@@ -106,16 +106,13 @@ domains: the deploy creates their DNS records and HTTPS certificates. A redirect
 (dashboard → partyinvite.app → Rules → Redirect Rules, template "Redirect from WWW to
 root") sends `www` to the bare domain.
 
-The `workers.dev` address is kept on purpose. A guest's identity and the "Your events" list
-live in the browser's storage, which belongs to one address. A guest who joined on
-`workers.dev` and later opens the event on `partyinvite.app` has to type their name again
-and shows up as a new guest (the host can merge the duplicate). Share links use the address
-the host is on, so events created on the old address keep sharing old links.
-
-New migrations must be applied to the remote database before (or with) the deploy
-that needs them: `npm run db:migrate:remote` (needs `npx wrangler login`), or
-switch the Workers Builds deploy command to `npm run deploy`, which applies
-migrations and then deploys.
+The `workers.dev` address stays deployed so links shared before the domain existed keep
+working, but opening one now moves the browser to the same page on `partyinvite.app`
+(`moveToNewAddress` in `public/app.js`). A guest's identity and the "Your events" list live
+in the browser's storage, which belongs to one address, so the move carries them along in
+the URL fragment (never sent to a server) and the new address adds the events it doesn't
+already know. Guests who joined on the old address stay logged in, and hosts end up sharing
+`partyinvite.app` links. Preview builds and local dev don't move.
 
 ## API
 
