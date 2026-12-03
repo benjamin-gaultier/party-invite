@@ -14,9 +14,27 @@ guests add songs to the host's Spotify playlist from the app (no Spotify account
 guests say who comes with them (+1/+N, names optional; companions count in the totals and show in the guest list; the host sets how many each guest may bring),
 host can remove a guest or merge a duplicate guest into the original (comments, reactions, songs and RSVP move over; the duplicate's link keeps opening the original via `guest_aliases`),
 once the party is over (noon Paris time the day after the event date) the link stops letting new people join: only guests already inside (anyone who joined with their name, whatever their RSVP) can still open the page, and the join screen says the party is over,
-app in French, host-chosen colors and background picture via floating organizer-only buttons (resized in the browser, stored in D1).
+app in French and English (FR / EN switch), host-chosen colors and background picture via floating organizer-only buttons (resized in the browser, stored in D1).
 
 **Next:** shared checklist/notes, link previews and polish.
+
+## Languages
+
+The app speaks French and English. The language is picked in the browser: the FR / EN
+switch in the top bar wins (saved in `localStorage` under `party-invite:lang`), otherwise
+the first French or English entry in `navigator.languages` decides, and English when there
+is neither. Switching redraws the page, no reload.
+
+The French text stays in `public/app.js`; the English lives in `public/i18n.js`, keyed by
+the French. Any new text people see must go through `t("Texte français")` (placeholders:
+`t("Salut {name}", { name })`; plurals: `tn(n, "{n} photo", "{n} photos")`) and get an entry
+in `i18n.js`. Missing entries fall back to French and are listed in `__missingEn` in the
+browser console. Data people type (titles, names, comments) is never translated.
+
+The app sends `X-Lang: en|fr` with every API call. Server errors are French by default:
+`throw new HttpError(status, "Message", "English message")`, and the error handler in
+`src/index.ts` returns the English one when the request says `X-Lang: en`. Spotify-side
+text (the playlist the app creates) stays in French.
 
 ## Stack
 
