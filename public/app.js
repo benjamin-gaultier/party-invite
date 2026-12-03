@@ -41,6 +41,65 @@ function forgetIdentity(eventId) {
   saveStore(store);
 }
 
+// ---------- move to partyinvite.app ----------
+// Links shared before the domain existed point at party-invite.<sub>.workers.dev. Opening
+// one sends the browser to the same page on partyinvite.app. The browser's storage belongs
+// to one address, so the identities ("you're already in") and "Your events" go along in the
+// URL fragment, which never reaches a server, and the new address adds them to its own.
+
+const HOME_ORIGIN = "https://partyinvite.app";
+const IMPORT_PREFIX = "#import=";
+
+function toBase64Url(text) {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(text) {
+  const bin = atob(text.replace(/-/g, "+").replace(/_/g, "/"));
+  return new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+}
+
+// Only the production workers.dev address moves; preview builds
+// (<version>-party-invite.<sub>.workers.dev) and local dev stay where they are.
+function isOldAddress(hostname) {
+  return /^party-invite\.[^.]+\.workers\.dev$/.test(hostname);
+}
+
+// Returns true when the page is on its way to the new address (render nothing here).
+function moveToNewAddress() {
+  if (!isOldAddress(location.hostname)) return false;
+  const store = loadStore();
+  const hasData = Object.keys(store.events).length > 0 || store.lastName;
+  const fragment = hasData ? IMPORT_PREFIX + toBase64Url(JSON.stringify(store)) : location.hash;
+  location.replace(HOME_ORIGIN + location.pathname + location.search + fragment);
+  return true;
+}
+
+// On the new address: add what the old address sent. An event this browser already knows
+// keeps its own entry, so an import never replaces an identity that's already here.
+function importFromOldAddress() {
+  if (!location.hash.startsWith(IMPORT_PREFIX)) return;
+  try {
+    const incoming = JSON.parse(fromBase64Url(location.hash.slice(IMPORT_PREFIX.length)));
+    const store = loadStore();
+    for (const [eventId, entry] of Object.entries(incoming?.events || {})) {
+      const valid = entry && typeof entry.token === "string" && typeof entry.guestId === "string";
+      if (valid && !store.events[eventId]) store.events[eventId] = entry;
+    }
+    if (!store.lastName && typeof incoming?.lastName === "string") store.lastName = incoming.lastName;
+    saveStore(store);
+  } catch {
+    // A damaged fragment: the guest just types their name again.
+  }
+  history.replaceState(history.state, "", location.pathname + location.search);
+}
+
+const MOVING = moveToNewAddress();
+if (!MOVING) importFromOldAddress();
+
 // ---------- api ----------
 
 async function api(path, { method = "GET", body, token } = {}) {
@@ -3134,5 +3193,7 @@ new MutationObserver(queueFitTitles).observe(document.head, { childList: true, s
 window.addEventListener("resize", queueFitTitles);
 document.fonts?.addEventListener?.("loadingdone", queueFitTitles);
 
-window.addEventListener("popstate", route);
-route();
+if (!MOVING) {
+  window.addEventListener("popstate", route);
+  route();
+}

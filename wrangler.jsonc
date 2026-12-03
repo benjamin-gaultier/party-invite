@@ -5,7 +5,7 @@
   "compatibility_date": "2026-09-01",
   // Serve at https://partyinvite.app (and www, which a Cloudflare redirect rule sends to
   // the bare domain). The old https://party-invite.<subdomain>.workers.dev address stays
-  // on: links already shared and guests already joined there keep working.
+  // on: links already shared there open, and the app then moves them to partyinvite.app.
   "workers_dev": true,
   "routes": [
     { "pattern": "partyinvite.app", "custom_domain": true },
