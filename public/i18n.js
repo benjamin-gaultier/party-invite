@@ -21,13 +21,13 @@ export const EN = {
   // event form (create and edit)
   "Thème / dress code": "Theme / dress code",
   "(facultatif)": "(optional)",
-  "Les arrêts de métro de Paris": "Paris metro stations",
+  "Années 80, tout en blanc…": "80s, all white…",
   "Playlist": "Playlist",
   "Lien de la playlist Spotify": "Spotify playlist link",
   "Astuce : dans Spotify, ouvrez la playlist → ⋯ → <em>Inviter des collaborateurs</em> et collez ce lien, pour que les invités puissent ajouter des chansons.":
     "Tip: in Spotify, open the playlist → ⋯ → <em>Invite collaborators</em> and paste that link here, so guests can add songs.",
   "Message pour les invités": "Message for guests",
-  "Ajoutez vos chansons françaises préférées": "Add your favorite party songs",
+  "Ajoutez vos chansons préférées": "Add your favorite songs",
   "Date": "Date",
   "Heure": "Time",
   "Adresse": "Address",
@@ -44,7 +44,7 @@ export const EN = {
   "Créez un événement, partagez un lien. Les invités rejoignent avec leur prénom, sans appli ni compte.":
     "Create an event, share a link. Guests join with their name, no app or account needed.",
   "C'est quoi l'occasion ?": "What's the occasion?",
-  "L'anniversaire de Banu": "Banu's birthday",
+  "Soirée d'anniversaire": "Birthday party",
   "Créer l'événement et obtenir le lien": "Create the event and get the link",
 
   // my events
@@ -247,7 +247,7 @@ export const EN = {
   "Ajouter une photo ou un GIF": "Add a photo or GIF",
   "Photo ou GIF du téléphone": "Photo or GIF from your phone",
   "Envoyer": "Send",
-  "Chercher un GIF (danse, champagne, Paris…)": "Search GIFs (dance, champagne, Paris…)",
+  "Chercher un GIF (danse, champagne, fête…)": "Search GIFs (dance, champagne, party…)",
   "Touchez un GIF pour l'envoyer · Powered by GIPHY": "Tap a GIF to send it · Powered by GIPHY",
   "a réagi {emoji} à votre commentaire": "reacted {emoji} to your comment",
   "a répondu à votre commentaire": "replied to your comment",
@@ -324,8 +324,8 @@ export const EN = {
   // theme names (COLORS)
   "Nuit blanche": "White Night",
   "Violet": "Violet",
-  "Métro la nuit": "Metro at night",
-  "Bleu RATP": "Paris metro blue",
+  "Minuit": "Midnight",
+  "Bleu vif": "Bright blue",
   "Vert": "Green",
   "Rose": "Pink",
   "Rouge": "Red",

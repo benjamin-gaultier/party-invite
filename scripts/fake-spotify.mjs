@@ -37,13 +37,13 @@ http
     if (p === "/api/token") return json(200, { access_token: "tok", refresh_token: "ref", expires_in: 3600 });
     if (p === "/__added") return json(200, added);
     if (req.headers.authorization !== "Bearer tok") return json(401, { error: "bad token" });
-    if (p === "/v1/me") return json(200, { id: "banu", display_name: "Banu" });
+    if (p === "/v1/me") return json(200, { id: "host", display_name: "Camille" });
     if (p === "/v1/me/playlists" && req.method === "POST") return json(201, { id: "newplaylist123" });
     if (p.startsWith("/v1/playlists/") && p.endsWith("/items") && req.method === "POST") {
       added.push(...JSON.parse(body).uris);
       return json(201, { snapshot_id: "x" });
     }
-    if (p.startsWith("/v1/playlists/")) return json(200, { owner: { id: p.includes("someoneelse") ? "other" : "banu" }, collaborative: false });
+    if (p.startsWith("/v1/playlists/")) return json(200, { owner: { id: p.includes("someoneelse") ? "other" : "host" }, collaborative: false });
     if (p === "/v1/search") {
       const q = url.searchParams.get("q").toLowerCase();
       const items = Object.keys(tracks).filter((id) => (tracks[id].name + tracks[id].artist).toLowerCase().includes(q)).map(track);

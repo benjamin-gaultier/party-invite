@@ -404,7 +404,7 @@ async function withBusy(button, fn) {
 function extraFields(event = {}) {
   return `
       <label>${t("Thème / dress code")} <span class="muted">${t("(facultatif)")}</span>
-        <input name="theme" maxlength="200" placeholder="${esc(t("Les arrêts de métro de Paris"))}" value="${esc(event.theme)}">
+        <input name="theme" maxlength="200" placeholder="${esc(t("Années 80, tout en blanc…"))}" value="${esc(event.theme)}">
       </label>
       <fieldset class="stack">
         <legend>${icon("music")} ${t("Playlist")} <span class="muted">${t("(facultatif)")}</span></legend>
@@ -413,7 +413,7 @@ function extraFields(event = {}) {
         </label>
         <p class="muted small hint">${t("Astuce : dans Spotify, ouvrez la playlist → ⋯ → <em>Inviter des collaborateurs</em> et collez ce lien, pour que les invités puissent ajouter des chansons.")}</p>
         <label>${t("Message pour les invités")}
-          <input name="playlist_note" maxlength="300" placeholder="${esc(t("Ajoutez vos chansons françaises préférées"))}" value="${esc(event.playlist_note)}">
+          <input name="playlist_note" maxlength="300" placeholder="${esc(t("Ajoutez vos chansons préférées"))}" value="${esc(event.playlist_note)}">
         </label>
       </fieldset>`;
 }
@@ -424,8 +424,8 @@ function extraFields(event = {}) {
 const COLORS = {
   "": { name: "Nuit blanche", accent: "#c6f432", bg: "#111014", card: "#1e1c24" },
   violet: { name: "Violet", accent: "#7c3aed", bg: "#faf7ff", card: "#ffffff" },
-  metro: { name: "Métro la nuit", accent: "#ffcd00", bg: "#0f1d38", card: "#1a2b4f" },
-  bleu: { name: "Bleu RATP", accent: "#0055c8", bg: "#e6efff", card: "#ffffff" },
+  metro: { name: "Minuit", accent: "#ffcd00", bg: "#0f1d38", card: "#1a2b4f" },
+  bleu: { name: "Bleu vif", accent: "#0055c8", bg: "#e6efff", card: "#ffffff" },
   vert: { name: "Vert", accent: "#00814f", bg: "#e3f5ec", card: "#ffffff" },
   rose: { name: "Rose", accent: "#d6337a", bg: "#ffe6f1", card: "#ffffff" },
   rouge: { name: "Rouge", accent: "#d12b2b", bg: "#ffece8", card: "#ffffff" },
@@ -942,7 +942,7 @@ function renderHome() {
 
     <form id="create" class="card stack" autocomplete="off">
       <label>${t("C'est quoi l'occasion ?")}
-        <input name="title" required maxlength="120" placeholder="${esc(t("L'anniversaire de Banu"))}">
+        <input name="title" required maxlength="120" placeholder="${esc(t("Soirée d'anniversaire"))}">
       </label>
       <div class="row">
         <label>${t("Date")} <input name="date" type="date" required min="${today}"></label>
@@ -1377,7 +1377,7 @@ function spaceHtml(eventId, data, identity) {
         ${
           data.gifs
             ? `<div class="gif-panel" id="gif-panel" hidden>
-                <input type="search" id="gif-q" placeholder="${esc(t("Chercher un GIF (danse, champagne, Paris…)"))}" enterkeyhint="search">
+                <input type="search" id="gif-q" placeholder="${esc(t("Chercher un GIF (danse, champagne, fête…)"))}" enterkeyhint="search">
                 <div class="gif-grid" id="gif-grid"></div>
                 <p class="muted small gif-credit">${t("Touchez un GIF pour l'envoyer · Powered by GIPHY")}</p>
               </div>`
@@ -3091,7 +3091,7 @@ function setupComments(eventId, me, initial, token, guests) {
     grid.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-gif]");
       if (!btn) return;
-      // The GIF goes out with whatever is typed, e.g. "@Banu trop bien" + GIF.
+      // The GIF goes out with whatever is typed, e.g. "@Sam trop bien" + GIF.
       const text = textarea.value.trim();
       withBusy(btn, () => send((text ? text + "\n" : "") + `[gif:${btn.dataset.gif}]`));
     });
