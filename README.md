@@ -14,6 +14,7 @@ guests add songs to the host's Spotify playlist from the app (no Spotify account
 guests say who comes with them (+1/+N, names optional; companions count in the totals and show in the guest list; the host sets how many each guest may bring),
 host can remove a guest or merge a duplicate guest into the original (comments, reactions, songs and RSVP move over; the duplicate's link keeps opening the original via `guest_aliases`),
 once the party is over (noon Paris time the day after the event date) the link stops letting new people join: only guests already inside (anyone who joined with their name, whatever their RSVP) can still open the page, and the join screen says the party is over,
+a personal link ("Mon lien personnel", at the bottom of the event page) that opens the event as you on another phone or browser, also after the party is over,
 app in French, English and Turkish (FR / EN / TR switch), host-chosen colors and background picture via floating organizer-only buttons (resized in the browser, stored in D1).
 
 **Next:** shared checklist/notes, link previews and polish.
@@ -53,6 +54,17 @@ app creates) stays in French.
 - **Identity:** joining returns a random token. The browser keeps it in `localStorage`
   and sends it as `Authorization: Bearer …`; the server stores only its SHA-256 hash.
   Tokens are scoped to one event.
+- **Personal link:** `/e/<event id>#k=<token>` carries a guest's own token to another phone or
+  browser (or back into one whose storage was cleared). The browser builds it from the token it
+  holds ("Mon lien personnel" at the bottom of the event page, with Copy and Share); the fragment
+  is never sent to the server, so there is no server code for it. Opening one takes the fragment
+  out of the address bar at once, tries the token with `GET /api/parties/:id` and, if the server
+  answers with the full event, saves it like a join (`openPersonalLink` in `public/app.js`). It asks
+  before replacing another identity that still works in that browser. A token the server doesn't
+  know (removed guest, deleted event, damaged link) changes nothing: the usual join, "party is over"
+  or "you were removed" screen shows. It works after the party is over, since a token stays valid.
+  Anyone holding the link can act as that guest, and there is no way yet to cancel one short of the
+  host removing the guest.
 
 ## Run locally
 
