@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { buildIcs, icsFileName } from "./ics";
+import { adminDashboard, adminKey, sameText } from "./admin";
 import { RETENTION_BATCH, RETENTION_GRACE_DAYS, RETENTION_PREVIEW_DAYS, commentImageIds, daysBefore, eventIsDue, orphanCommentImages, retentionSetting } from "./housekeeping";
 
 type Env = {
@@ -23,6 +24,9 @@ type Env = {
   RETENTION_DAYS?: string | number;
   // Optional contact address shown on the privacy page. Nothing is shown without it.
   CONTACT_EMAIL?: string;
+  // Key of the site owner's dashboard (Worker secret, at least 20 characters). Without it the
+  // dashboard is off: GET /api/admin/dashboard answers 404. See src/admin.ts.
+  ADMIN_TOKEN?: string;
 };
 type App = { Bindings: Env };
 
@@ -160,6 +164,7 @@ const RATES = {
   calendar: [20, 60], // "add to calendar" files, per guest
   item: [30, 60], // things added to the "who brings what" list, per guest
   giphy: [80, 3600], // calls to GIPHY for the whole site (its free key allows about 100 an hour)
+  admin: [20, 60], // keys tried on the site owner's dashboard, right or wrong, per IP
 } as const;
 
 // Counts this call in a fixed time window (table rate_limits) and refuses it over the limit.
@@ -2071,6 +2076,32 @@ app.get("/config", (c) => {
     200,
     { "Cache-Control": "public, max-age=300" },
   );
+});
+
+// ---------- the site owner's dashboard ----------
+// Which events exist and how much is stored: titles, dates and counts only (src/admin.ts says
+// what never goes out). Off (404, like any unknown path) unless the ADMIN_TOKEN secret is set;
+// then it wants that key as a Bearer token. Every key tried counts against the IP's quota, the
+// right one included, so being over the quota never tells a right key from a wrong one.
+app.get("/admin/dashboard", async (c) => {
+  const key = adminKey(c.env.ADMIN_TOKEN);
+  if (!key) return c.notFound();
+  const auth = c.req.header("Authorization") ?? "";
+  const given = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+  if (!given) throw new HttpError(401, "Clé d'administration requise", "Admin key required", "Yönetici anahtarı gerekli");
+  await throttle(c, "admin", clientIp(c));
+  // Hashes are compared, so neither the key's length nor its content shows in the timing.
+  if (!sameText(await sha256(given), await sha256(key))) throw new HttpError(401, "Clé d'administration refusée", "Admin key refused", "Yönetici anahtarı reddedildi");
+  const contact = typeof c.env.CONTACT_EMAIL === "string" ? c.env.CONTACT_EMAIL.trim() : "";
+  const report = await adminDashboard(c.env.DB, c.env.PHOTOS, todayInParis(), Date.now(), {
+    retentionDays: retentionSetting(c.env.RETENTION_DAYS).days,
+    retentionGraceDays: RETENTION_GRACE_DAYS,
+    spotify: spotifyEnabled(c.env),
+    gifs: !!c.env.GIPHY_API_KEY,
+    photos: !!c.env.PHOTOS,
+    contact: !!contact,
+  });
+  return c.json(report, 200, { "Cache-Control": "private, no-store" });
 });
 
 app.notFound((c) => c.json({ error: say(c, "Introuvable", "Not found", "Bulunamadı") }, 404));

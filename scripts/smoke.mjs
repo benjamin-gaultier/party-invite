@@ -596,6 +596,14 @@ check("missing title -> 400", (await call("/parties", { method: "POST", body: { 
   check("unpinned: nothing extra comes with the page", (await call(C, { token: host.token })).data.commentRefs.length === 0);
 }
 
+{
+  // The site owner's dashboard is off without the ADMIN_TOKEN secret: it answers like any unknown
+  // path, key or not (scripts/smoke-admin.mjs checks it when it is on).
+  const off = await call("/admin/dashboard");
+  if (off.status === 401) console.log("skip the dashboard's off switch (this server has an ADMIN_TOKEN)");
+  else check("no ADMIN_TOKEN: the dashboard does not exist, key or not", off.status === 404 && (await call("/admin/dashboard", { token: "some-key-some-key-some-key" })).status === 404);
+}
+
 const spa = await fetch(base + `/e/${eventId}`);
 check("event URL serves the app", spa.status === 200 && (await spa.text()).includes("app.js"));
 

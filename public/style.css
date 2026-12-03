@@ -1042,3 +1042,27 @@ body.has-bg .topbar.lang-only .lang-switch { background: var(--card); }
 .privacy-section p { margin: 0; line-height: 1.5; }
 .privacy-section a { overflow-wrap: anywhere; }
 .topbar button.link { text-decoration: none; font-weight: 600; font-size: inherit; }
+
+/* Site owner's dashboard (/admin) */
+.admin-actions { display: flex; justify-content: center; gap: 8px; margin: 12px 0 0; }
+.admin-actions button { padding: 8px 14px; font-size: 0.9rem; display: inline-flex; align-items: center; gap: 6px; }
+.admin-error { margin: 0; color: #e5484d; font-weight: 600; }
+.admin-error[hidden] { display: none; }
+.kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.kpi { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 12px 14px; border-radius: 16px; background: var(--card); border: 1px solid color-mix(in srgb, var(--border) 60%, transparent); box-shadow: var(--shadow); }
+.kpi-value { font-family: var(--display); font-weight: 800; font-size: 1.7rem; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.kpi-label { font-size: 0.8rem; color: var(--muted); overflow-wrap: anywhere; }
+.admin-events { list-style: none; margin: 0; padding: 0; }
+.admin-events li { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 0; border-top: 1px solid var(--border); }
+.admin-events li:first-child { border-top: 0; padding-top: 0; }
+.admin-events li:last-child { padding-bottom: 0; }
+.admin-events li.past strong { font-weight: 600; }
+.admin-events strong { overflow-wrap: anywhere; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.admin-table th { text-align: left; font-size: 0.8rem; font-weight: 600; color: var(--muted); padding: 0 0 6px; }
+.admin-table td { padding: 8px 0; border-top: 1px solid var(--border); vertical-align: top; }
+.admin-table .num { text-align: right; white-space: nowrap; padding-left: 12px; font-variant-numeric: tabular-nums; }
+.admin-table td code { font: 600 0.85rem ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.admin-table td .small { display: block; }
+.admin-note { margin: 0; }
+.admin-note a { color: var(--muted); }
