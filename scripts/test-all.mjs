@@ -1,6 +1,6 @@
 // Runs every check, from a clean checkout: npm test
 //   1. static checks, no server: types, syntax of the browser files, translations, calendar builder,
-//      the rules of the nightly housekeeping
+//      the rules of the nightly housekeeping and of the site owner's dashboard
 //   2. the smoke scripts, each against its own local server (wrangler dev + the fake Spotify and
 //      GIPHY of this folder). Rate limits are counted per IP and every local request has the same
 //      one, so a script would eat the next one's quota (10 new events a minute). Each script
@@ -28,6 +28,8 @@ const SCHEDULED = [
   { mode: "off", vars: {}, what: "no RETENTION_DAYS" },
   { mode: "floor", vars: { RETENTION_DAYS: "29" }, what: "RETENTION_DAYS=29, under the floor" },
 ];
+// The site owner's dashboard is off without a key: its script gets a server started with this one.
+const ADMIN_TEST_KEY = "test-all-admin-key-0123456789";
 const READY_TIMEOUT = 90_000; // wrangler dev's first start on a cold CI machine
 const STEP_TIMEOUT = 180_000;
 
@@ -216,8 +218,10 @@ await step("Syntax of public/app.js and public/i18n.js", async () => (await node
 await step("Translations (scripts/check-i18n.mjs)", () => node("scripts/check-i18n.mjs"));
 await step("Calendar file builder (scripts/test-ics.mjs)", () => node("scripts/test-ics.mjs"));
 await step("Housekeeping rules (scripts/test-housekeeping.mjs)", () => node("scripts/test-housekeeping.mjs"));
+await step("Dashboard rules (scripts/test-admin.mjs)", () => node("scripts/test-admin.mjs"));
 for (const script of SMOKES.slice(0, -1)) await step(`Smoke: scripts/${script} on a fresh local server`, () => smoke(script));
 for (const { mode, vars, what } of SCHEDULED) await step(`Smoke: scripts/smoke-scheduled.mjs on a fresh local server (${what})`, () => smoke("smoke-scheduled.mjs", vars, [mode]));
+await step("Smoke: scripts/smoke-admin.mjs on a fresh local server (with an ADMIN_TOKEN)", () => smoke("smoke-admin.mjs", { ADMIN_TOKEN: ADMIN_TEST_KEY }, [ADMIN_TEST_KEY]));
 await step(`Smoke: scripts/${SMOKES.at(-1)} on a fresh local server`, () => smoke(SMOKES.at(-1))); // the limits script, last
 
 const failed = results.filter((r) => !r.ok);

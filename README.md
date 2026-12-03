@@ -28,6 +28,8 @@ link previews in chat apps (the event's title, date, host and picture when the l
 
 A nightly housekeeping (Cron Trigger) deletes expired technical rows; it can also delete old events, which is **off by default**. See "Housekeeping and retention" below.
 
+A dashboard for the person who runs the site, at `/admin`: which events exist and how much is stored, as titles, dates and counts only. **Off by default.** See "Site owner's dashboard" below.
+
 **Next:** polish.
 
 ## Languages
@@ -216,8 +218,44 @@ involved, how long things are kept and how to get data removed.
   their date".
 - **Contact line**: only when the optional `CONTACT_EMAIL` variable holds an address (set it like
   `RETENTION_DAYS`, see below). Without it nothing is shown. No address is written in the code.
+- **The site owner's dashboard** (`/admin`, off by default) has its own sentence in "Qui voit
+  quoi" (`CLAIM see-admin`): what it shows must stay what that sentence lists.
 - No cookie banner: the site's only cookie is the 15-minute `spotify_state` one a host gets while
   connecting Spotify.
+
+## Site owner's dashboard (`/admin`)
+
+A page for whoever runs the site: the events of today and later, the past ones, what was added in
+the last day, week and 30 days, how many rows each table holds, how many files and how heavy, and
+a few settings (`renderAdmin` in `public/app.js`, `GET /api/admin/dashboard`, the report itself
+in `src/admin.ts`).
+
+- **Off by default.** It exists only when the Worker has an `ADMIN_TOKEN` secret of at least 20
+  characters (dashboard → Workers → party-invite → Settings → Variables and Secrets → Secret, or
+  `npx wrangler secret put ADMIN_TOKEN`). Use a long random value, e.g. the output of
+  `openssl rand -base64 32`. Without it, or with a shorter one, the API answers 404 like any
+  unknown path and the page says it doesn't exist. Deleting the secret switches it off again.
+- **The key** is typed on the page (a password field, so a password manager can keep it) and
+  sent as a `Bearer` token. The page keeps it in memory only: nothing in `localStorage`, no
+  cookie, so a reload asks again. Never put it in a link: the API doesn't read the address.
+- **Guessing is throttled**: 20 keys a minute per IP, the right one included (rate `admin`);
+  hashes are compared in constant time.
+- **What it shows is deliberately narrow**, and the privacy page says so (`CLAIM see-admin`): per
+  event its title, date, time, when it was created and last used, and counts (people and their
+  answers, comments, photos, songs, things to bring). **Never** an event's id (the id is the
+  link, so the dashboard can't open an event), a name, an address, the details, a comment, a
+  song, a list item, a token hash or a file key. `npm run smoke:admin` creates events full of
+  such text and checks that none of it is in the answer. Adding a field to the report means
+  changing that sentence of the privacy page, in the three languages.
+- **Cost**: each load counts every table and reads up to 10 pages of the R2 bucket's listing
+  (10 000 files; beyond that the page says the file numbers are a lower bound). Fine by hand,
+  not something to poll: the page loads once and has an "Actualiser" button.
+- Tables are found in the database rather than listed in the code: a table added by a later
+  migration shows up with "not described here yet" until `TABLES` in `renderAdmin` names it.
+
+Checks: `npm run test:admin` (the key rule, the comparison, file kinds), `npm run smoke:admin`
+(by hand: `npx wrangler dev --var ADMIN_TOKEN:smoke-admin-key-0123456789` on an empty local
+database, then `npm run smoke:admin`), and `npm run smoke` checks the 404 when no key is set.
 
 ## Housekeeping and retention
 
@@ -297,10 +335,11 @@ npm test               # everything below, about two minutes; needs Node 22.18 o
    each translation keeps its placeholders, HTML tags and edge spaces. Text that reaches `t()`
    through a variable (`RSVP_LABELS`, `CARDS`…) is not seen by the first rule. An exception
    made on purpose goes in `ALLOWED` in `scripts/check-i18n.mjs`.
-3. The calendar file builder (`npm run test:ics`, unit checks of `src/ics.ts`) and the rules of
-   the nightly housekeeping (`npm run test:housekeeping`, unit checks of `src/housekeeping.ts`).
+3. The calendar file builder (`npm run test:ics`, unit checks of `src/ics.ts`), the rules of
+   the nightly housekeeping (`npm run test:housekeeping`, unit checks of `src/housekeeping.ts`)
+   and those of the site owner's dashboard (`npm run test:admin`, unit checks of `src/admin.ts`).
 4. The smoke scripts (`smoke`, `smoke-spotify`, `smoke-photos`, `smoke-live`, `smoke-scheduled`
-   three times, see "Housekeeping and retention", then `smoke-limits`), each against its own `wrangler dev` with an empty database (migrations
+   three times, see "Housekeeping and retention", `smoke-admin` on a server with an `ADMIN_TOKEN`, then `smoke-limits`), each against its own `wrangler dev` with an empty database (migrations
    applied; for `smoke-live` the `event_revs` table is dropped again, to check that the Worker
    creates it itself, as it must in production), plus the fake Spotify and GIPHY. A server per script because rate limits are counted per IP and every
    local request has the same one: sharing a server, one script would use up the next one's quota.
@@ -400,7 +439,7 @@ and `npm run smoke`.
 
 - **Rate limits** (counters in the `rate_limits` table, see `RATES` in `src/index.ts`), per minute:
   10 new events and 30 joins per IP, 20 GIF/Spotify searches, 20 comment pictures, 20 calendar files and 30 things added to the "who brings what" list per guest;
-  80 calls to GIPHY per hour for the whole site. IPs are hashed, old counters are deleted.
+  80 calls to GIPHY per hour for the whole site; 20 keys tried on the site owner's dashboard per IP. IPs are hashed, old counters are deleted.
   Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
   Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload),
   or after a day by the nightly housekeeping.
@@ -482,6 +521,7 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | PUT | `/api/parties/:id/items/:itemId/claim` | guest | `{claimed: true}` take a free item (409 when someone else has it), `{claimed: false}` release it (your own claim, or any for a host) → `{items}` |
 | DELETE | `/api/parties/:id/items/:itemId` | adder or host | The adder while nobody else has claimed it, a host always → `{items}` |
 | DELETE | `/api/parties/:id` | creator | Delete the event for everyone: its files in R2, then every row |
+| GET | `/api/admin/dashboard` | admin key | The site owner's dashboard: `{generatedAt, today, events: {total, today, upcoming, past}, upcoming, past, activity, tables, databaseBytes, backgrounds, files, settings}`; events as `{title, date, time, createdAt, lastActivity, guests, going, maybe, notGoing, comments, photos, songs, items}`. 404 unless the `ADMIN_TOKEN` secret is set, 401 without or with a wrong key, 429 over 20 keys a minute. See "Site owner's dashboard" |
 | GET | `/api/config` | none | `{retentionDays, retentionGraceDays, contactEmail}` for the privacy page (`retentionDays` 0 = no automatic deletion) |
 | GET | `/api/parties/:id/background?v=` | none | The event's background picture |
 | GET | `/e/:id` | none | Not an API: the app's HTML with the event's link-preview tags (see "Link previews") |

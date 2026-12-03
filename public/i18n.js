@@ -424,8 +424,8 @@ export const EN = {
     "What you post: comments, reactions, pictures and photos, what you add to the “Who's bringing what?” list and the songs you add to the playlist.",
   "Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.":
     "If you are the organiser: the event's details (title, date, time, address, details, theme, colours, background picture, playlist link). If you connect Spotify: the name of your account and the permission to add songs to your playlist, kept encrypted.",
-  "Tout cela sert uniquement à afficher l'événement à ses invités.":
-    "All of this is only used to show the event to its guests.",
+  "Tout cela sert à afficher l'événement à ses invités. Le tableau de bord du responsable du site en tire un résumé : voir « Qui voit quoi ».":
+    "All of this is used to show the event to its guests. The dashboard of the person who runs the site draws a summary from it: see “Who sees what”.",
   "Ce qui reste dans votre navigateur":
     "What stays in your browser",
   "Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.":
@@ -488,6 +488,174 @@ export const EN = {
     "An event and everything in it are deleted automatically once {n} days have passed after its date (but never less than {grace} days after it was created or last edited by an organiser). Its creator can delete it sooner.",
   "Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.":
     "An event and everything in it stay online until its creator deletes it: there is no automatic deletion for now.",
+
+  // the site owner's dashboard (/admin) and its sentence on the privacy page
+  "Tableau de bord":
+    "Dashboard",
+  "{n} o":
+    "{n} B",
+  "{n} Ko":
+    "{n} KB",
+  "{n} Mo":
+    "{n} MB",
+  "{n} Go":
+    "{n} GB",
+  "Cette page n'existe pas.":
+    "This page doesn't exist.",
+  "Réservé au responsable du site.":
+    "For the person who runs the site only.",
+  "Clé d'administration":
+    "Admin key",
+  "Ouvrir le tableau de bord":
+    "Open the dashboard",
+  "{n} oui":
+    "{n} yes",
+  "{n} peut-être":
+    "{n} maybe",
+  "{n} non":
+    "{n} no",
+  "{n} commentaire":
+    "{n} comment",
+  "{n} commentaires":
+    "{n} comments",
+  "{n} photo":
+    "{n} photo",
+  "{n} photos":
+    "{n} photos",
+  "{n} chanson":
+    "{n} song",
+  "{n} chansons":
+    "{n} songs",
+  "{n} chose à apporter":
+    "{n} thing to bring",
+  "{n} choses à apporter":
+    "{n} things to bring",
+  "Dernière activité : {when}":
+    "Last activity: {when}",
+  "… et {n} autre.":
+    "… and {n} more.",
+  "… et {n} autres.":
+    "… and {n} more.",
+  "Événements créés":
+    "Events created",
+  "Personnes inscrites":
+    "People who joined",
+  "Réactions":
+    "Reactions",
+  "Chansons ajoutées":
+    "Songs added",
+  "Choses à apporter":
+    "Things to bring",
+  "Les événements : titre, date, heure, adresse, détails, thème, couleurs, lien de playlist, réglages.":
+    "Events: title, date, time, address, details, theme, colours, playlist link, settings.",
+  "Les personnes de chaque événement : prénom, réponse, accompagnants, empreinte de leur clé.":
+    "The people of each event: first name, answer, companions, fingerprint of their key.",
+  "Les commentaires.":
+    "Comments.",
+  "Les réactions aux commentaires.":
+    "Reactions to comments.",
+  "La liste des photos de l'album : qui a publié quoi (les fichiers sont comptés plus bas).":
+    "The list of album photos: who posted what (the files are counted below).",
+  "Les chansons ajoutées à la playlist depuis le site.":
+    "Songs added to the playlist from the site.",
+  "La liste « Qui apporte quoi ? ».":
+    "The “Who's bringing what?” list.",
+  "Les images de fond des événements.":
+    "The events' background pictures.",
+  "Les connexions Spotify des organisateurs : nom du compte, autorisations chiffrées.":
+    "Organisers' Spotify connections: account name, encrypted permissions.",
+  "Les empreintes de clé des doublons fusionnés, pour qu'ils ouvrent la bonne personne.":
+    "Key fingerprints of merged duplicates, so that they open the right person.",
+  "Les empreintes de clé des personnes retirées, pour qu'elles ne reviennent pas.":
+    "Key fingerprints of removed people, so that they can't come back.",
+  "Le numéro de version de chaque événement, pour les mises à jour en direct.":
+    "Each event's version number, for live updates.",
+  "Les compteurs anti-abus et les tickets de calendrier, effacés au plus tard le lendemain.":
+    "Anti-abuse counters and calendar tickets, erased the next day at the latest.",
+  "Les connexions Spotify en cours, valables 15 minutes.":
+    "Spotify connections in progress, valid for 15 minutes.",
+  "Pas encore décrite ici.":
+    "Not described here yet.",
+  "Mis à jour à {time}":
+    "Updated at {time}",
+  "Actualiser":
+    "Refresh",
+  "Verrouiller":
+    "Lock",
+  "En chiffres":
+    "In numbers",
+  "Aujourd'hui":
+    "Today",
+  "À venir":
+    "Upcoming",
+  "Passés":
+    "Past",
+  "Personnes":
+    "People",
+  "Aujourd'hui et à venir":
+    "Today and upcoming",
+  "Aucun événement à venir.":
+    "No upcoming event.",
+  "Événements passés":
+    "Past events",
+  "Aucun événement passé.":
+    "No past event.",
+  "Activité récente":
+    "Recent activity",
+  "Ajouts":
+    "Added",
+  "24 h":
+    "24 h",
+  "7 jours":
+    "7 days",
+  "30 jours":
+    "30 days",
+  "Données enregistrées":
+    "Stored data",
+  "Table de la base":
+    "Database table",
+  "Lignes":
+    "Rows",
+  "Fichiers":
+    "Files",
+  "Nombre":
+    "Count",
+  "Photos de l'album":
+    "Album photos",
+  "Miniatures de l'album":
+    "Album thumbnails",
+  "Images des commentaires":
+    "Pictures in comments",
+  "Autres fichiers":
+    "Other files",
+  "Images de fond (dans la base)":
+    "Background pictures (in the database)",
+  "Le stockage des photos n'est pas activé sur ce site.":
+    "Photo storage isn't enabled on this site.",
+  "Il y a plus de fichiers : seuls les {n} premiers sont comptés.":
+    "There are more files: only the first {n} are counted.",
+  "Taille de la base de données : {size}":
+    "Database size: {size}",
+  "Réglages du site":
+    "Site settings",
+  "Suppression automatique des anciens événements":
+    "Automatic deletion of old events",
+  "{n} jour après leur date":
+    "{n} day after their date",
+  "{n} jours après leur date":
+    "{n} days after their date",
+  "Chansons ajoutées depuis le site (Spotify)":
+    "Songs added from the site (Spotify)",
+  "GIF dans les commentaires":
+    "GIFs in comments",
+  "Photos (album et commentaires)":
+    "Photos (album and comments)",
+  "Adresse de contact sur la page Confidentialité":
+    "Contact address on the Privacy page",
+  "Ce tableau de bord ne montre ni prénoms, ni adresses, ni commentaires, ni photos. Voir <a href=\"/confidentialite\">Confidentialité</a>.":
+    "This dashboard shows no first names, no addresses, no comments and no photos. See <a href=\"/confidentialite\">Privacy</a>.",
+  "Le responsable du site peut activer un tableau de bord. Il y voit, pour chaque événement, son titre, sa date, son heure, quand il a été créé et quand il a servi pour la dernière fois, et des nombres : personnes inscrites, réponses, commentaires, photos, chansons, choses à apporter. Ce tableau de bord ne montre ni les prénoms, ni l'adresse, ni les détails, ni les commentaires, ni les photos.":
+    "The person who runs the site can turn on a dashboard. It shows them, for each event, its title, date and time, when it was created and when it was last used, and counts: people who joined, answers, comments, photos, songs, things to bring. This dashboard shows no first names, no address, no details, no comments and no photos.",
 };
 
 // Turkish. Names are kept out of case endings ("{name} ile", "{name} adlı kişiyi") so that
@@ -911,8 +1079,8 @@ export const TR = {
     "Paylaştıklarınız: yorumlar, tepkiler, görseller ve fotoğraflar, “Kim ne getiriyor?” listesine ekledikleriniz ve çalma listesine eklediğiniz şarkılar.",
   "Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.":
     "Organizatörseniz: etkinlik bilgileri (başlık, tarih, saat, adres, ayrıntılar, tema, renkler, arka plan görseli, çalma listesi bağlantısı). Spotify'ı bağlarsanız: hesabınızın adı ve çalma listenize şarkı ekleme izni; bu izin şifrelenmiş olarak saklanır.",
-  "Tout cela sert uniquement à afficher l'événement à ses invités.":
-    "Bunların hepsi yalnızca etkinliği davetlilerine göstermek için kullanılır.",
+  "Tout cela sert à afficher l'événement à ses invités. Le tableau de bord du responsable du site en tire un résumé : voir « Qui voit quoi ».":
+    "Bunların hepsi etkinliği davetlilerine göstermek için kullanılır. Sitenin sorumlusunun kontrol paneli bunlardan bir özet çıkarır: “Kim neyi görür” bölümüne bakın.",
   "Ce qui reste dans votre navigateur":
     "Tarayıcınızda kalanlar",
   "Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.":
@@ -975,4 +1143,172 @@ export const TR = {
     "Bir etkinlik ve tüm içeriği, tarihinin üzerinden {n} gün geçtikten sonra otomatik olarak silinir (ancak oluşturulmasından veya bir organizatörün son değişikliğinden sonra {grace} günden önce asla silinmez). Etkinliği oluşturan kişi onu daha önce silebilir.",
   "Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.":
     "Bir etkinlik ve tüm içeriği, onu oluşturan kişi silene kadar çevrimiçi kalır: şimdilik otomatik silme yoktur.",
+
+  // the site owner's dashboard (/admin) and its sentence on the privacy page
+  "Tableau de bord":
+    "Kontrol paneli",
+  "{n} o":
+    "{n} B",
+  "{n} Ko":
+    "{n} KB",
+  "{n} Mo":
+    "{n} MB",
+  "{n} Go":
+    "{n} GB",
+  "Cette page n'existe pas.":
+    "Bu sayfa mevcut değil.",
+  "Réservé au responsable du site.":
+    "Yalnızca sitenin sorumlusu içindir.",
+  "Clé d'administration":
+    "Yönetici anahtarı",
+  "Ouvrir le tableau de bord":
+    "Kontrol panelini aç",
+  "{n} oui":
+    "{n} evet",
+  "{n} peut-être":
+    "{n} belki",
+  "{n} non":
+    "{n} hayır",
+  "{n} commentaire":
+    "{n} yorum",
+  "{n} commentaires":
+    "{n} yorum",
+  "{n} photo":
+    "{n} fotoğraf",
+  "{n} photos":
+    "{n} fotoğraf",
+  "{n} chanson":
+    "{n} şarkı",
+  "{n} chansons":
+    "{n} şarkı",
+  "{n} chose à apporter":
+    "getirilecek {n} şey",
+  "{n} choses à apporter":
+    "getirilecek {n} şey",
+  "Dernière activité : {when}":
+    "Son hareket: {when}",
+  "… et {n} autre.":
+    "… ve {n} tane daha.",
+  "… et {n} autres.":
+    "… ve {n} tane daha.",
+  "Événements créés":
+    "Oluşturulan etkinlikler",
+  "Personnes inscrites":
+    "Katılan kişiler",
+  "Réactions":
+    "Tepkiler",
+  "Chansons ajoutées":
+    "Eklenen şarkılar",
+  "Choses à apporter":
+    "Getirilecek şeyler",
+  "Les événements : titre, date, heure, adresse, détails, thème, couleurs, lien de playlist, réglages.":
+    "Etkinlikler: başlık, tarih, saat, adres, ayrıntılar, tema, renkler, çalma listesi bağlantısı, ayarlar.",
+  "Les personnes de chaque événement : prénom, réponse, accompagnants, empreinte de leur clé.":
+    "Her etkinlikteki kişiler: ad, yanıt, beraberindekiler, anahtarlarının parmak izi.",
+  "Les commentaires.":
+    "Yorumlar.",
+  "Les réactions aux commentaires.":
+    "Yorumlara verilen tepkiler.",
+  "La liste des photos de l'album : qui a publié quoi (les fichiers sont comptés plus bas).":
+    "Albümdeki fotoğrafların listesi: kim ne paylaştı (dosyalar aşağıda sayılır).",
+  "Les chansons ajoutées à la playlist depuis le site.":
+    "Siteden çalma listesine eklenen şarkılar.",
+  "La liste « Qui apporte quoi ? ».":
+    "“Kim ne getiriyor?” listesi.",
+  "Les images de fond des événements.":
+    "Etkinliklerin arka plan görselleri.",
+  "Les connexions Spotify des organisateurs : nom du compte, autorisations chiffrées.":
+    "Organizatörlerin Spotify bağlantıları: hesap adı, şifrelenmiş izinler.",
+  "Les empreintes de clé des doublons fusionnés, pour qu'ils ouvrent la bonne personne.":
+    "Birleştirilen kopyaların anahtar parmak izleri; doğru kişiyi açmaları için.",
+  "Les empreintes de clé des personnes retirées, pour qu'elles ne reviennent pas.":
+    "Çıkarılan kişilerin anahtar parmak izleri; geri dönememeleri için.",
+  "Le numéro de version de chaque événement, pour les mises à jour en direct.":
+    "Her etkinliğin sürüm numarası; canlı güncellemeler için.",
+  "Les compteurs anti-abus et les tickets de calendrier, effacés au plus tard le lendemain.":
+    "Kötüye kullanımı önleme sayaçları ve takvim biletleri; en geç ertesi gün silinir.",
+  "Les connexions Spotify en cours, valables 15 minutes.":
+    "Devam eden Spotify bağlantıları; 15 dakika geçerlidir.",
+  "Pas encore décrite ici.":
+    "Burada henüz açıklanmadı.",
+  "Mis à jour à {time}":
+    "Güncellendi: {time}",
+  "Actualiser":
+    "Yenile",
+  "Verrouiller":
+    "Kilitle",
+  "En chiffres":
+    "Sayılarla",
+  "Aujourd'hui":
+    "Bugün",
+  "À venir":
+    "Yaklaşan",
+  "Passés":
+    "Geçmiş",
+  "Personnes":
+    "Kişiler",
+  "Aujourd'hui et à venir":
+    "Bugün ve yaklaşanlar",
+  "Aucun événement à venir.":
+    "Yaklaşan etkinlik yok.",
+  "Événements passés":
+    "Geçmiş etkinlikler",
+  "Aucun événement passé.":
+    "Geçmiş etkinlik yok.",
+  "Activité récente":
+    "Son hareketler",
+  "Ajouts":
+    "Eklenenler",
+  "24 h":
+    "24 sa",
+  "7 jours":
+    "7 gün",
+  "30 jours":
+    "30 gün",
+  "Données enregistrées":
+    "Saklanan veriler",
+  "Table de la base":
+    "Veritabanı tablosu",
+  "Lignes":
+    "Satır",
+  "Fichiers":
+    "Dosyalar",
+  "Nombre":
+    "Adet",
+  "Photos de l'album":
+    "Albüm fotoğrafları",
+  "Miniatures de l'album":
+    "Albüm küçük resimleri",
+  "Images des commentaires":
+    "Yorumlardaki görseller",
+  "Autres fichiers":
+    "Diğer dosyalar",
+  "Images de fond (dans la base)":
+    "Arka plan görselleri (veritabanında)",
+  "Le stockage des photos n'est pas activé sur ce site.":
+    "Bu sitede fotoğraf depolama etkin değil.",
+  "Il y a plus de fichiers : seuls les {n} premiers sont comptés.":
+    "Daha fazla dosya var: yalnızca ilk {n} tanesi sayıldı.",
+  "Taille de la base de données : {size}":
+    "Veritabanı boyutu: {size}",
+  "Réglages du site":
+    "Site ayarları",
+  "Suppression automatique des anciens événements":
+    "Eski etkinliklerin otomatik silinmesi",
+  "{n} jour après leur date":
+    "tarihlerinden {n} gün sonra",
+  "{n} jours après leur date":
+    "tarihlerinden {n} gün sonra",
+  "Chansons ajoutées depuis le site (Spotify)":
+    "Siteden eklenen şarkılar (Spotify)",
+  "GIF dans les commentaires":
+    "Yorumlarda GIF",
+  "Photos (album et commentaires)":
+    "Fotoğraflar (albüm ve yorumlar)",
+  "Adresse de contact sur la page Confidentialité":
+    "Gizlilik sayfasında iletişim adresi",
+  "Ce tableau de bord ne montre ni prénoms, ni adresses, ni commentaires, ni photos. Voir <a href=\"/confidentialite\">Confidentialité</a>.":
+    "Bu panel adları, adresleri, yorumları ve fotoğrafları göstermez. Bkz. <a href=\"/confidentialite\">Gizlilik</a>.",
+  "Le responsable du site peut activer un tableau de bord. Il y voit, pour chaque événement, son titre, sa date, son heure, quand il a été créé et quand il a servi pour la dernière fois, et des nombres : personnes inscrites, réponses, commentaires, photos, chansons, choses à apporter. Ce tableau de bord ne montre ni les prénoms, ni l'adresse, ni les détails, ni les commentaires, ni les photos.":
+    "Sitenin sorumlusu bir kontrol paneli açabilir. Bu panelde her etkinlik için başlığı, tarihi, saati, ne zaman oluşturulduğunu ve en son ne zaman kullanıldığını, ayrıca sayıları görür: katılan kişiler, yanıtlar, yorumlar, fotoğraflar, şarkılar, getirilecek şeyler. Bu panel adları, adresi, ayrıntıları, yorumları ve fotoğrafları göstermez.",
 };

@@ -1,6 +1,6 @@
 // Party Invite frontend: no framework, no build step.
-// Routes: "/" (create an event), "/mes-evenements" (hosted + joined events), "/e/:id" (an event)
-// and "/confidentialite" (the privacy note).
+// Routes: "/" (create an event), "/mes-evenements" (hosted + joined events), "/e/:id" (an event),
+// "/confidentialite" (the privacy note) and "/admin" (the site owner's dashboard).
 
 import { EN, TR } from "./i18n.js";
 
@@ -3911,15 +3911,16 @@ function renderPrivacy() {
       // CLAIM stored-host: table events (title, date, time, address, description, theme, playlist_url, playlist_note, color),
       // event_backgrounds; spotify_links (account_name, tokens sealed with AES-GCM: seal() in src/index.ts).
       p(t("Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.")),
-      // CLAIM purpose: nothing in src/index.ts sends this data anywhere but to the event's guests (fullEvent) and to the
-      // services listed below.
-      p(t("Tout cela sert uniquement à afficher l'événement à ses invités.")),
+      // CLAIM purpose: nothing in src/index.ts sends this data anywhere but to the event's guests (fullEvent), to the
+      // services listed below, and, as titles, dates and counts only, to the site owner's dashboard (CLAIM see-admin).
+      p(t("Tout cela sert à afficher l'événement à ses invités. Le tableau de bord du responsable du site en tire un résumé : voir « Qui voit quoi ».")),
     ])}
 
     ${section(t("Ce qui reste dans votre navigateur"), [
       // CLAIM browser-key: token = randomId(24) in insertGuest (src/index.ts); kept in localStorage "party-invite:v1" with
       // guestId, name, title, date, time, isHost, notifSeen and lastName (setIdentity in this file); language in
-      // "party-invite:lang". These are the only two localStorage keys; no sessionStorage, no IndexedDB.
+      // "party-invite:lang". These are the only two localStorage keys; no sessionStorage, no IndexedDB
+      // (the key of the site owner's dashboard, /admin, stays in a variable: adminKeyHeld).
       p(t("Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.")),
       // CLAIM browser-loss: the server keeps only the hash of the token, so it can't give it back; personalUrl() builds
       // "/e/<id>#k=<token>", openPersonalLink() restores the identity from it.
@@ -3941,6 +3942,12 @@ function renderPrivacy() {
       // CLAIM see-images: GET …/photos/:photoId, GET …/comment-images/:imageId and GET …/background take no token;
       // event, photo and picture ids are random (randomId).
       p(t("Les images s'ouvrent par une adresse impossible à deviner, sans autre vérification : une personne à qui l'on transmet cette adresse peut voir l'image.")),
+      // CLAIM see-admin: GET /api/admin/dashboard in src/index.ts, off (404) unless the ADMIN_TOKEN secret is set, answers
+      // only that key. adminDashboard() in src/admin.ts sends per event: title, date, time, created_at, the latest
+      // change, and counts (guests and their answers, comments, photos, songs, list items); for the whole site: rows per
+      // table, files and sizes, a few settings. No event id, name, address, description, comment, song, list item,
+      // token hash or file key: scripts/smoke-admin.mjs checks it. Shown by renderAdmin() in this file.
+      p(t("Le responsable du site peut activer un tableau de bord. Il y voit, pour chaque événement, son titre, sa date, son heure, quand il a été créé et quand il a servi pour la dernière fois, et des nombres : personnes inscrites, réponses, commentaires, photos, chansons, choses à apporter. Ce tableau de bord ne montre ni les prénoms, ni l'adresse, ni les détails, ni les commentaires, ni les photos.")),
     ])}
 
     ${section(t("Les autres services"), [
@@ -4028,6 +4035,214 @@ function retentionText(config) {
   return t("Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.");
 }
 
+// ---------- the site owner's dashboard ("/admin") ----------
+// For whoever holds the Worker's ADMIN_TOKEN secret: the events (title, date, counts) and how much
+// of what the site stores (GET /api/admin/dashboard; src/admin.ts says what never goes out).
+// Not linked from anywhere. The key is typed into a password field, so a password manager can
+// keep it, and is held in this variable only: never in storage, gone when the page is reloaded.
+let adminKeyHeld = "";
+const onAdminPage = () => /^\/admin\/?$/.test(location.pathname);
+const adminTopbar = () => `<nav class="topbar"><a href="/">← ${t("Accueil")}</a>${langSwitch()}</nav>`;
+
+// "1,2 Mo": decimal units.
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  const num = (v) => v.toLocaleString(locale(), { maximumFractionDigits: v < 10 ? 1 : 0 });
+  if (n < 1e3) return t("{n} o", { n: num(n) });
+  if (n < 1e6) return t("{n} Ko", { n: num(n / 1e3) });
+  if (n < 1e9) return t("{n} Mo", { n: num(n / 1e6) });
+  return t("{n} Go", { n: num(n / 1e9) });
+}
+
+async function renderAdmin() {
+  setBackground(null, 0);
+  applyColor("");
+  document.title = `${t("Tableau de bord")} · Party Invite`;
+  app.innerHTML = `${adminTopbar()}<p class="muted center" aria-busy="true">…</p>`;
+  const data = await loadAdmin();
+  if (data) drawAdmin(data);
+}
+
+// The report, or nothing after having shown why not: the "not found" page while the dashboard is
+// off (the API answers 404), the key form otherwise.
+async function loadAdmin() {
+  try {
+    const data = await api("/admin/dashboard", { token: adminKeyHeld || undefined });
+    return onAdminPage() ? data : null;
+  } catch (err) {
+    if (!onAdminPage()) return null;
+    if (err.status === 404) renderMessage(t("Cette page n'existe pas."));
+    else {
+      const asked = !!adminKeyHeld; // without a key the 401 only says "a key is needed": nothing to show
+      if (err.status === 401) adminKeyHeld = "";
+      drawAdminLogin(asked || err.status !== 401 ? err.message : "");
+    }
+    return null;
+  }
+}
+
+function drawAdminLogin(message = "") {
+  app.innerHTML = `
+    ${adminTopbar()}
+    <header class="hero"><div class="hero-icon">${icon("lock")}</div><h1>${t("Tableau de bord")}</h1>
+      <p class="muted">${t("Réservé au responsable du site.")}</p></header>
+    <form class="card stack" id="admin-login">
+      <input type="text" name="username" autocomplete="username" value="admin" hidden>
+      <label>${t("Clé d'administration")}<input type="password" name="key" autocomplete="current-password" required maxlength="200"></label>
+      <p class="small admin-error" role="alert"${message ? "" : " hidden"}>${esc(message)}</p>
+      <button class="primary">${t("Ouvrir le tableau de bord")}</button>
+    </form>`;
+  const form = document.getElementById("admin-login");
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    adminKeyHeld = form.elements.key.value.trim();
+    if (adminKeyHeld) renderAdmin();
+  });
+  form.elements.key.focus();
+}
+
+function drawAdmin(data) {
+  const nb = (n) => (Number(n) || 0).toLocaleString(locale());
+  const rows = Object.fromEntries(data.tables.map((table) => [table.name, table.rows]));
+  const kpi = (label, value) => `<div class="kpi"><span class="kpi-value">${nb(value)}</span><span class="kpi-label">${label}</span></div>`;
+
+  // One event: its title, when it is, and counts. Nothing else comes from the server.
+  const eventLine = (e, past) => {
+    const answers = [e.going && t("{n} oui", { n: nb(e.going) }), e.maybe && t("{n} peut-être", { n: nb(e.maybe) }), e.notGoing && t("{n} non", { n: nb(e.notGoing) })].filter(Boolean);
+    const more = [
+      e.comments && tn(e.comments, "{n} commentaire", "{n} commentaires"),
+      e.photos && tn(e.photos, "{n} photo", "{n} photos"),
+      e.songs && tn(e.songs, "{n} chanson", "{n} chansons"),
+      e.items && tn(e.items, "{n} chose à apporter", "{n} choses à apporter"),
+    ].filter(Boolean);
+    const when = past ? "" : ` · ${esc(countdown(e.date))}`;
+    const said = answers.length ? ` (${answers.join(", ")})` : "";
+    return `<li${past ? ' class="past"' : ""}>
+      <strong>${esc(e.title || t("Événement sans titre"))}</strong>
+      <span class="muted small">${esc(formatWhen(e.date, e.time))}${when}</span>
+      <span class="small">${icon("users")} ${tn(e.guests, "{n} personne", "{n} personnes")}${said}</span>
+      ${more.length ? `<span class="muted small">${more.join(" · ")}</span>` : ""}
+      <span class="muted small">${t("Dernière activité : {when}", { when: esc(formatAgo(e.lastActivity)) })}</span>
+    </li>`;
+  };
+  const eventList = (title, list, total, empty, past = false) => `<section class="card stack">
+      <h2>${title} <span class="count">${nb(total)}</span></h2>
+      ${list.length ? `<ul class="admin-events">${list.map((e) => eventLine(e, past)).join("")}</ul>` : `<p class="muted small">${empty}</p>`}
+      ${total > list.length ? `<p class="muted small">${tn(total - list.length, "… et {n} autre.", "… et {n} autres.")}</p>` : ""}
+    </section>`;
+
+  const ACTIVITY = {
+    events: t("Événements créés"),
+    guests: t("Personnes inscrites"),
+    comments: t("Commentaires"),
+    reactions: t("Réactions"),
+    photos: t("Photos"),
+    songs: t("Chansons ajoutées"),
+    items: t("Choses à apporter"),
+  };
+  // What each table of the database holds, in the order shown. A table this page doesn't know
+  // (added by a later migration) still shows, with its row count, after these.
+  const TABLES = {
+    events: t("Les événements : titre, date, heure, adresse, détails, thème, couleurs, lien de playlist, réglages."),
+    guests: t("Les personnes de chaque événement : prénom, réponse, accompagnants, empreinte de leur clé."),
+    comments: t("Les commentaires."),
+    comment_likes: t("Les réactions aux commentaires."),
+    photos: t("La liste des photos de l'album : qui a publié quoi (les fichiers sont comptés plus bas)."),
+    song_adds: t("Les chansons ajoutées à la playlist depuis le site."),
+    checklist_items: t("La liste « Qui apporte quoi ? »."),
+    event_backgrounds: t("Les images de fond des événements."),
+    spotify_links: t("Les connexions Spotify des organisateurs : nom du compte, autorisations chiffrées."),
+    guest_aliases: t("Les empreintes de clé des doublons fusionnés, pour qu'ils ouvrent la bonne personne."),
+    removed_guests: t("Les empreintes de clé des personnes retirées, pour qu'elles ne reviennent pas."),
+    event_revs: t("Le numéro de version de chaque événement, pour les mises à jour en direct."),
+    rate_limits: t("Les compteurs anti-abus et les tickets de calendrier, effacés au plus tard le lendemain."),
+    spotify_states: t("Les connexions Spotify en cours, valables 15 minutes."),
+  };
+  const known = Object.keys(TABLES).filter((name) => name in rows);
+  const unknown = data.tables.map((table) => table.name).filter((name) => !(name in TABLES));
+  const tableRow = (name) => `<tr><td><code>${esc(name)}</code><span class="muted small">${TABLES[name] || t("Pas encore décrite ici.")}</span></td><td class="num">${nb(rows[name])}</td></tr>`;
+
+  const files = data.files;
+  const fileRow = (label, entry) => `<tr><td>${label}</td><td class="num">${nb(entry.count)}</td><td class="num">${formatBytes(entry.bytes)}</td></tr>`;
+  const onOff = (on) => (on ? t("Oui") : t("Non"));
+  const setting = (label, value) => `<tr><td>${label}</td><td class="num">${value}</td></tr>`;
+  const updated = new Date(data.generatedAt).toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" });
+
+  app.innerHTML = `
+    ${adminTopbar()}
+    <header class="hero"><div class="hero-icon">${icon("list")}</div><h1>${t("Tableau de bord")}</h1>
+      <p class="muted small">${t("Mis à jour à {time}", { time: esc(updated) })}</p>
+      <p class="admin-actions"><button type="button" id="admin-refresh">${t("Actualiser")}</button><button type="button" id="admin-lock">${icon("lock")} ${t("Verrouiller")}</button></p>
+    </header>
+
+    <section class="kpis" aria-label="${esc(t("En chiffres"))}">
+      ${kpi(t("Aujourd'hui"), data.events.today)}
+      ${kpi(t("À venir"), data.events.upcoming)}
+      ${kpi(t("Passés"), data.events.past)}
+      ${kpi(t("Personnes"), rows.guests)}
+      ${kpi(t("Commentaires"), rows.comments)}
+      ${kpi(t("Photos"), rows.photos)}
+    </section>
+
+    ${eventList(`${icon("party")} ${t("Aujourd'hui et à venir")}`, data.upcoming, data.events.today + data.events.upcoming, t("Aucun événement à venir."))}
+    ${eventList(`${icon("calendar")} ${t("Événements passés")}`, data.past, data.events.past, t("Aucun événement passé."), true)}
+
+    <section class="card stack">
+      <h2>${icon("sparkles")} ${t("Activité récente")}</h2>
+      <table class="admin-table">
+        <thead><tr><th>${t("Ajouts")}</th><th class="num">${t("24 h")}</th><th class="num">${t("7 jours")}</th><th class="num">${t("30 jours")}</th></tr></thead>
+        <tbody>${data.activity.map((a) => `<tr><td>${ACTIVITY[a.kind] || esc(a.kind)}</td><td class="num">${nb(a.day)}</td><td class="num">${nb(a.week)}</td><td class="num">${nb(a.month)}</td></tr>`).join("")}</tbody>
+      </table>
+    </section>
+
+    <section class="card stack">
+      <h2>${icon("lock")} ${t("Données enregistrées")}</h2>
+      <table class="admin-table">
+        <thead><tr><th>${t("Table de la base")}</th><th class="num">${t("Lignes")}</th></tr></thead>
+        <tbody>${[...known, ...unknown].map(tableRow).join("")}</tbody>
+      </table>
+      <table class="admin-table">
+        <thead><tr><th>${t("Fichiers")}</th><th class="num">${t("Nombre")}</th><th class="num">${t("Taille")}</th></tr></thead>
+        <tbody>
+          ${files ? fileRow(t("Photos de l'album"), files.kinds.photo) + fileRow(t("Miniatures de l'album"), files.kinds.thumb) + fileRow(t("Images des commentaires"), files.kinds.commentPicture) : ""}
+          ${files?.kinds.other.count ? fileRow(t("Autres fichiers"), files.kinds.other) : ""}
+          ${fileRow(t("Images de fond (dans la base)"), data.backgrounds)}
+        </tbody>
+      </table>
+      ${files ? "" : `<p class="muted small">${t("Le stockage des photos n'est pas activé sur ce site.")}</p>`}
+      ${files?.truncated ? `<p class="muted small">${t("Il y a plus de fichiers : seuls les {n} premiers sont comptés.", { n: nb(files.counted) })}</p>` : ""}
+      ${data.databaseBytes === null ? "" : `<p class="small">${t("Taille de la base de données : {size}", { size: formatBytes(data.databaseBytes) })}</p>`}
+    </section>
+
+    <section class="card stack">
+      <h2>${icon("info")} ${t("Réglages du site")}</h2>
+      <table class="admin-table"><tbody>
+        ${setting(t("Suppression automatique des anciens événements"), data.settings.retentionDays ? tn(data.settings.retentionDays, "{n} jour après leur date", "{n} jours après leur date") : t("Non"))}
+        ${setting(t("Chansons ajoutées depuis le site (Spotify)"), onOff(data.settings.spotify))}
+        ${setting(t("GIF dans les commentaires"), onOff(data.settings.gifs))}
+        ${setting(t("Photos (album et commentaires)"), onOff(data.settings.photos))}
+        ${setting(t("Adresse de contact sur la page Confidentialité"), onOff(data.settings.contact))}
+      </tbody></table>
+    </section>
+
+    <p class="center small muted admin-note">${t(`Ce tableau de bord ne montre ni prénoms, ni adresses, ni commentaires, ni photos. Voir <a href="/confidentialite">Confidentialité</a>.`)}</p>
+  `;
+
+  document.getElementById("admin-lock").addEventListener("click", () => {
+    adminKeyHeld = "";
+    drawAdminLogin();
+  });
+  const refresh = document.getElementById("admin-refresh");
+  refresh.addEventListener("click", async () => {
+    refresh.disabled = true;
+    const y = window.scrollY;
+    const fresh = await loadAdmin(); // on a refusal it has already drawn the key form
+    if (!fresh) return;
+    drawAdmin(fresh);
+    window.scrollTo(0, y);
+  });
+}
+
 // ---------- router ----------
 
 function route() {
@@ -4040,6 +4255,7 @@ function route() {
     renderEvent(match[1], linkToken);
   } else if (/^\/mes-evenements\/?$/.test(location.pathname)) renderMine();
   else if (/^\/confidentialite\/?$/.test(location.pathname)) renderPrivacy();
+  else if (onAdminPage()) renderAdmin();
   else renderHome();
 }
 
