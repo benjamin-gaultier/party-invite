@@ -344,6 +344,7 @@ npm test               # everything below, about two minutes; needs Node 22.18 o
    creates it itself, as it must in production), plus the fake Spotify and GIPHY. A server per script because rate limits are counted per IP and every
    local request has the same one: sharing a server, one script would use up the next one's quota.
 
+On Windows its servers are stopped with `taskkill` (elsewhere by signalling their process group).
 It needs no Cloudflare account, no secret and no network. It picks free ports and keeps its data
 in a temporary folder, so it can run while `npm run dev` is open and leaves your local database
 alone; servers and temporary files are removed at the end, also after Ctrl+C.

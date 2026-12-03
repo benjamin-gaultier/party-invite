@@ -8,7 +8,7 @@
 // Nothing leaves the machine: no Cloudflare account, no secret. Ports are picked among the free
 // ones and the local data goes to a temporary folder, so a `npm run dev` left open is not disturbed.
 // Exit code 0 when everything passed, 1 otherwise, with the failed steps listed at the end.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -47,15 +47,17 @@ const results = []; // {name, ok, seconds}
 const background = new Set(); // servers still running
 const tempDirs = new Set();
 const hadWranglerDir = existsSync(join(root, ".wrangler")); // a developer's own local data: keep it
+const WINDOWS = process.platform === "win32";
 
 // wrangler must not ask anything, phone home or look for an account.
 const env = { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false", NO_COLOR: "1", FORCE_COLOR: "0" };
 
 // ---------- processes ----------
 // Every child is the leader of its own process group, so that stopping it also stops what it
-// started (wrangler starts workerd and esbuild).
+// started (wrangler starts workerd and esbuild). Windows has no process group to signal: there
+// `taskkill /T /F` ends the child and everything under it, whatever the signal asked for.
 function start(command, args, { quiet = false, extraEnv = {} } = {}) {
-  const child = spawn(command, args, { cwd: root, env: { ...env, ...extraEnv }, detached: true, stdio: ["ignore", quiet ? "pipe" : "inherit", quiet ? "pipe" : "inherit"] });
+  const child = spawn(command, args, { cwd: root, env: { ...env, ...extraEnv }, detached: true, windowsHide: true, stdio: ["ignore", quiet ? "pipe" : "inherit", quiet ? "pipe" : "inherit"] });
   child.log = "";
   for (const stream of [child.stdout, child.stderr]) stream?.on("data", (chunk) => (child.log += chunk));
   child.exited = new Promise((resolve) => {
@@ -66,12 +68,31 @@ function start(command, args, { quiet = false, extraEnv = {} } = {}) {
 }
 function signalGroup(child, signal) {
   try {
-    process.kill(-child.pid, signal);
+    if (!WINDOWS) process.kill(-child.pid, signal);
+    else if (child.exitCode === null && child.signalCode === null) execFileSync("taskkill", ["/T", "/F", "/PID", String(child.pid)], { stdio: "ignore", windowsHide: true });
   } catch {
     // already gone
   }
 }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Removing a temporary folder never decides a step: true when it is gone.
+function removeNow(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false; // still in use
+  }
+}
+// Windows keeps a stopped server's files locked for a moment after the process is gone: a few
+// tries. A folder that still resists stays in `tempDirs` and goes at the very end (cleanUpNow).
+async function remove(dir) {
+  for (let tries = 0; tries < 25; tries++) {
+    if (removeNow(dir)) return void tempDirs.delete(dir);
+    await sleep(200);
+  }
+  console.error(`Could not remove ${dir} yet: it goes at the end.`);
+}
 async function stop(child) {
   background.delete(child);
   signalGroup(child, "SIGTERM");
@@ -140,7 +161,21 @@ async function step(name, fn) {
 
 // One smoke script against a brand new local server: empty database and bucket, own ports.
 // `extraVars`: more --var for wrangler dev; `args`: more arguments for the script.
+// When a tool stops by itself before the script could start, everything is set up once more, on
+// a new folder: seen on Windows, where wrangler's local database now and then drops its
+// connection during the migrations ("read ECONNRESET") and esbuild stops while wrangler dev
+// starts ("The service was stopped"). The script itself never runs twice.
+const RETRY = Symbol("the servers did not come up");
+const hasStopped = (child) => child.exitCode !== null || child.signalCode !== null;
 async function smoke(script, extraVars = {}, args = []) {
+  const first = await smokeOnce(script, extraVars, args);
+  if (first !== RETRY) return first;
+  console.error("\nThe local servers did not come up: one more try, on a new folder.\n");
+  return (await smokeOnce(script, extraVars, args)) === true;
+}
+
+// true or false: what the script said. RETRY: it could not start because a tool stopped.
+async function smokeOnce(script, extraVars, args) {
   const state = mkdtempSync(join(tmpdir(), "party-invite-test-"));
   tempDirs.add(state);
   const [port, inspectorPort, spotifyPort, giphyPort] = [await freePort(), await freePort(), await freePort(), await freePort()];
@@ -157,12 +192,12 @@ async function smoke(script, extraVars = {}, args = []) {
   try {
     if (!(await run(process.execPath, [wrangler, "d1", "migrations", "apply", "party-invite", "--local", "--persist-to", state], { quiet: true }))) {
       console.error("Applying the migrations to the local database failed.");
-      return false;
+      return RETRY;
     }
     for (const table of WITHOUT_TABLES[script] || []) {
       if (!(await run(process.execPath, [wrangler, "d1", "execute", "party-invite", "--local", "--persist-to", state, "--command", `DROP TABLE ${table}`], { quiet: true }))) {
         console.error(`Dropping the table ${table} from the local database failed.`);
-        return false;
+        return RETRY;
       }
     }
     const spotify = launch(process.execPath, ["scripts/fake-spotify.mjs"], { quiet: true, extraEnv: { PORT: String(spotifyPort) } });
@@ -181,18 +216,23 @@ async function smoke(script, extraVars = {}, args = []) {
       [wrangler, "dev", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(inspectorPort), "--persist-to", state, "--show-interactive-dev-session=false", ...Object.entries(vars).flatMap(([k, v]) => ["--var", `${k}:${v}`])],
       { quiet: true },
     );
+    const workerOutput = () => console.error(`\n----- wrangler dev output -----\n${worker.log.trim()}\n----- end of wrangler dev output -----`);
     const notReady =
       (await waitFor(`${spotifyUrl}/__added`, spotify, "The fake Spotify")) ||
       (await waitFor(`${giphyUrl}/v1/gifs/trending?api_key=test`, giphy, "The fake GIPHY")) ||
       (await waitFor(`${base}/api/parties/none`, worker, "wrangler dev"));
-    const ok = notReady ? false : await node(`scripts/${script}`, base, spotifyUrl, ...args);
-    if (notReady) console.error(notReady);
-    if (!ok) console.error(`\n----- wrangler dev output -----\n${worker.log.trim()}\n----- end of wrangler dev output -----`);
+    if (notReady) {
+      console.error(notReady);
+      workerOutput();
+      // A server that runs but never answers is not tried again: that wait is READY_TIMEOUT long.
+      return servers.some(hasStopped) ? RETRY : false;
+    }
+    const ok = await node(`scripts/${script}`, base, spotifyUrl, ...args);
+    if (!ok) workerOutput();
     return ok;
   } finally {
     await Promise.all(servers.map(stop));
-    rmSync(state, { recursive: true, force: true });
-    tempDirs.delete(state);
+    await remove(state);
   }
 }
 
@@ -200,8 +240,8 @@ async function smoke(script, extraVars = {}, args = []) {
 // The last word, also on Ctrl+C or when CI cancels the run: no server and no temporary file stays.
 function cleanUpNow() {
   for (const child of background) signalGroup(child, "SIGKILL");
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
-  if (!hadWranglerDir) rmSync(join(root, ".wrangler"), { recursive: true, force: true }); // wrangler's build folder
+  for (const dir of tempDirs) removeNow(dir);
+  if (!hadWranglerDir) removeNow(join(root, ".wrangler")); // wrangler's build folder
 }
 process.on("exit", cleanUpNow);
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
