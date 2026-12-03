@@ -1140,6 +1140,10 @@ function renderJoin(eventId, preview) {
     <div class="card stack center">
       <p><strong>${t("Cette soirée est passée.")}</strong></p>
       <p class="muted small">${t("Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.")}</p>
+    </div>` : preview.locked ? `
+    <div class="card stack center">
+      <p><strong>${t("Les inscriptions sont fermées.")}</strong></p>
+      <p class="muted small">${t("L'organisateur a fermé l'événement aux nouveaux invités. Déjà inscrit·e ? Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé.")}</p>
     </div>` : `
     ${preview.going ? `<p class="center muted small going-line">${icon("users")} ${tn(preview.going, "{n} personne vient déjà", "{n} personnes viennent déjà")}</p>` : ""}
     <form id="join" class="card stack" autocomplete="off">
@@ -1334,6 +1338,7 @@ function spaceHtml(eventId, data, identity) {
   const plusMax = data.plusOnes?.max ?? 0;
   const plusChoices = PLUS_ONES_CHOICES.some(([v]) => v === plusMax) ? PLUS_ONES_CHOICES : [...PLUS_ONES_CHOICES, [plusMax, `+${plusMax}`]].sort((a, b) => a[0] - b[0]);
   const style = parseStyle(event.color);
+  const locked = !!data.joining?.locked; // the host closed the event to new guests
 
   return `
     <nav class="topbar"><a href="/mes-evenements">← ${t("Mes événements")}</a><span class="topbar-right"><span class="hello">${avatar(me.name, "sm")} <span>${t("Salut {name}", { name: esc(me.name) })}</span></span>${langSwitch()}<button class="bell" id="bell" aria-expanded="false" aria-label="${esc(t("Notifications"))}">${icon("bell")}<span class="bell-count" id="bell-count" hidden></span></button></span></nav>
@@ -1349,9 +1354,13 @@ function spaceHtml(eventId, data, identity) {
 
     ${
       me.isHost
-        ? `<section class="card share ${identity?.justCreated ? "highlight" : ""}">
+        ? `<section data-live="share" class="card share ${identity?.justCreated ? "highlight" : ""}">
             <h2>${identity?.justCreated ? t("Votre événement est en ligne&nbsp;!") : t("Invitez du monde")}</h2>
-            <p class="muted small">${t("Toute personne ayant ce lien peut rejoindre.")}</p>
+            ${
+              locked
+                ? `<p class="share-locked small">${icon("lock")} <span>${t("Événement fermé aux nouveaux invités : ce lien n'ouvre plus la page qu'aux personnes déjà inscrites.")}</span></p>`
+                : `<p class="muted small">${t("Toute personne ayant ce lien peut rejoindre.")}</p>`
+            }
             <div class="share-row">
               <input readonly value="${esc(shareUrl(eventId))}" id="share-url">
               <button id="copy">${t("Copier")}</button>
@@ -1360,6 +1369,9 @@ function spaceHtml(eventId, data, identity) {
               <a class="btn whatsapp" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`${event.title} ${shareUrl(eventId)}`)}">WhatsApp</a>
               <button id="native-share" hidden>${t("Partager…")}</button>
             </div>
+            <label class="photo-setting join-setting small"><input type="checkbox" id="join-locked" ${locked ? "checked" : ""}>
+              <span><span class="join-setting-title">${t("Fermer l'événement aux nouveaux invités")}</span>
+              ${t("Les personnes déjà inscrites gardent l'accès. Le lien ne permet plus de rejoindre.")}</span></label>
           </section>`
         : ""
     }
@@ -1536,6 +1548,7 @@ function bindLive(key) {
   if (!el) return;
   if (key === "music") setupMusic(eventId, space.data, token);
   if (key === "photos") setupPhotos(eventId, token);
+  if (key === "share") setupShare(eventId, token);
   if (key === "info") el.querySelector("#edit")?.addEventListener("click", () => renderEdit(eventId, space.data));
   if (key === "guests") {
     for (const btn of el.querySelectorAll("[data-host-toggle]")) {
@@ -1655,24 +1668,43 @@ function bindFrame() {
 
   document.getElementById("personal-link").addEventListener("click", () => personalLinkDialog(eventId, token));
 
-  if (me.isHost) {
-    document.getElementById("copy").addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(shareUrl(eventId));
-      } catch {
-        document.getElementById("share-url").select();
-        document.execCommand("copy");
-      }
-      toast(t("Lien copié"));
-    });
-    const native = document.getElementById("native-share");
-    if (navigator.share) {
-      native.hidden = false;
-      native.addEventListener("click", () =>
-        navigator.share({ title: event.title, text: event.title, url: shareUrl(eventId) }).catch(() => {}),
-      );
+}
+
+// The host's "Invitez du monde" card: the link, the share buttons and the switch that closes
+// the event to new guests. A live block, so another host's change shows up without a reload.
+function setupShare(eventId, token) {
+  document.getElementById("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl(eventId));
+    } catch {
+      document.getElementById("share-url").select();
+      document.execCommand("copy");
     }
+    toast(t("Lien copié"));
+  });
+  const native = document.getElementById("native-share");
+  if (navigator.share) {
+    native.hidden = false;
+    native.addEventListener("click", () => {
+      const { title } = space.data.event;
+      navigator.share({ title, text: title, url: shareUrl(eventId) }).catch(() => {});
+    });
   }
+
+  document.getElementById("join-locked").addEventListener("change", async (ev) => {
+    const box = ev.currentTarget;
+    box.disabled = true;
+    try {
+      const next = await api(`/parties/${eventId}/join-settings`, { method: "PUT", body: { locked: box.checked }, token });
+      toast(box.checked ? t("L'événement est fermé aux nouveaux invités") : t("L'événement est rouvert aux nouveaux invités"));
+      box.disabled = false;
+      patchSpace(next, "share"); // forced: the box they just ticked has the focus
+    } catch (err) {
+      box.checked = !box.checked;
+      box.disabled = false;
+      toast(err.message);
+    }
+  });
 }
 
 // "Mon lien personnel": the link that opens this event as me on another phone or browser.
@@ -2236,7 +2268,8 @@ function liveParts(html) {
 // Someone is in the middle of something here: don't pull the rug.
 function inUse(el) {
   const a = document.activeElement;
-  if (a && a !== document.body && el.contains(a) && a.matches("input, textarea, select, [contenteditable]")) return true;
+  // (Not the read-only share link: nothing is typed there, and it keeps the focus after "Copier".)
+  if (a && a !== document.body && el.contains(a) && a.matches("input:not([readonly]), textarea, select, [contenteditable]")) return true;
   // A request on its way (data-off: a button that is simply unavailable, like "-" at zero).
   if ([...el.querySelectorAll("button:not([data-off])")].some((b) => b.disabled)) return true;
   const search = el.querySelector("#song-search input");

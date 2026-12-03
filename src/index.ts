@@ -375,6 +375,36 @@ async function plusOnesMax(db: D1Database, eventId: string): Promise<number | nu
   }
 }
 
+// ---------- closing the event to new guests ----------
+// Host setting events.join_locked (migration 0013): 1 = the shared link lets nobody new in.
+// The column may not be there yet: reads then say "not locked", and the first write adds it.
+const JOIN_LOCKED_DDL = "ALTER TABLE events ADD COLUMN join_locked INTEGER NOT NULL DEFAULT 0";
+
+async function joinLocked(db: D1Database, eventId: string): Promise<boolean> {
+  try {
+    return (await db.prepare("SELECT join_locked FROM events WHERE id = ?").bind(eventId).first<{ join_locked: number }>())?.join_locked === 1;
+  } catch (err) {
+    if (noColumn(err)) return false;
+    throw err;
+  }
+}
+
+async function setJoinLocked(db: D1Database, eventId: string, locked: boolean) {
+  const save = () => db.prepare("UPDATE events SET join_locked = ?, updated_at = datetime('now') WHERE id = ?").bind(locked ? 1 : 0, eventId).run();
+  try {
+    await save();
+  } catch (err) {
+    if (!noColumn(err)) throw err;
+    try {
+      await db.prepare(JOIN_LOCKED_DDL).run();
+    } catch (ddlErr) {
+      // Another request added it in the meantime: fine.
+      if (!String(ddlErr).includes("duplicate column name")) throw ddlErr;
+    }
+    await save();
+  }
+}
+
 async function eventGuests(db: D1Database, eventId: string): Promise<GuestRow[]> {
   const sql = (cols: string) =>
     db.prepare(`SELECT ${cols} FROM guests WHERE event_id = ? ORDER BY is_host DESC, created_at`).bind(eventId).all<GuestRow>();
@@ -397,6 +427,7 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
     me: publicGuest(meRow ? { ...meRow, rsvp: me.rsvp, name: me.name } : me, owner),
     guests: results.map((g) => publicGuest(g, owner)),
     plusOnes: { enabled: max !== null, max: max ?? 0 },
+    joining: { locked: await joinLocked(db, event.id) },
     comments: await listComments(db, event.id),
     spotify: await spotifyStatus(env, event.id),
     gifs: !!env.GIPHY_API_KEY,
@@ -468,7 +499,7 @@ app.get("/parties/:id", async (c) => {
       .first<{ host: string | null; going: number }>(),
   );
   return c.json({
-    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event), removed: await wasRemoved(c, event.id) },
+    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event), locked: await joinLocked(c.env.DB, event.id), removed: await wasRemoved(c, event.id) },
   });
 });
 
@@ -579,6 +610,8 @@ function joinClosed(event: EventRow, now = new Date()): boolean {
 app.post("/parties/:id/join", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.", "This party is over: only guests who already joined can open this page.", "Parti sona erdi: bu sayfayı yalnızca daha önce katılmış davetliler açabilir.");
+  // Before the rate limiter: a refused join on a closed event doesn't use up the IP's quota.
+  if (await joinLocked(c.env.DB, event.id)) throw new HttpError(403, "Les inscriptions sont fermées : l'organisateur a fermé l'événement aux nouveaux invités.", "Joining is closed: the organizer has closed the event to new guests.", "Kayıtlar kapalı: organizatör etkinliği yeni davetlilere kapattı.");
   await throttle(c, "join", clientIp(c));
   if (await wasRemoved(c, event.id)) throw new HttpError(403, "L'organisateur vous a retiré de cet événement.", "The organizer removed you from this event.", "Organizatör sizi bu etkinlikten çıkardı.");
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM guests WHERE event_id = ?").bind(event.id).first<{ n: number }>();
@@ -650,6 +683,19 @@ app.put("/parties/:id/plus-ones-settings", async (c) => {
     throw new HttpError(400, `max doit être un nombre entre 0 et ${PLUS_ONES_CAP}`, `max must be a number between 0 and ${PLUS_ONES_CAP}`, `max 0 ile ${PLUS_ONES_CAP} arasında bir sayı olmalı`);
   }
   await db.prepare("UPDATE events SET plus_ones_max = ?, updated_at = datetime('now') WHERE id = ?").bind(max, event.id).run();
+  return c.json(await fullEvent(c.env, event, me));
+});
+
+// Host setting: { locked: true } closes the event to new guests. The shared link then lets
+// nobody join; guests already in, their tokens and personal links are not affected.
+app.put("/parties/:id/join-settings", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer ce réglage", "Only the host can change this setting", "Bu ayarı yalnızca ev sahibi değiştirebilir");
+  const locked = (await body(c)).locked;
+  if (typeof locked !== "boolean") throw new HttpError(400, "locked doit être vrai ou faux", "locked must be true or false", "locked true veya false olmalı");
+  await setJoinLocked(db, event.id, locked);
   return c.json(await fullEvent(c.env, event, me));
 });
 

@@ -70,6 +70,9 @@ export const EN = {
   "Cette soirée est passée.": "This party is over.",
   "Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.":
     "Only guests who had joined can still open the page. Open your personal link, or the link on the phone or browser you used before. Otherwise, ask the host.",
+  "Les inscriptions sont fermées.": "Joining is closed.",
+  "L'organisateur a fermé l'événement aux nouveaux invités. Déjà inscrit·e ? Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé.":
+    "The organizer has closed the event to new guests. Already joined? Open your personal link, or the link on the phone or browser you used before.",
   "{n} personne vient déjà": "{n} person is already going",
   "{n} personnes viennent déjà": "{n} people are already going",
   "Comment vous appelez-vous ?": "What's your name?",
@@ -128,6 +131,12 @@ export const EN = {
   "Votre événement est en ligne&nbsp;!": "Your event is live!",
   "Invitez du monde": "Invite people",
   "Toute personne ayant ce lien peut rejoindre.": "Anyone with this link can join.",
+  "Événement fermé aux nouveaux invités : ce lien n'ouvre plus la page qu'aux personnes déjà inscrites.":
+    "Event closed to new guests: this link now only opens the page for people who already joined.",
+  "Fermer l'événement aux nouveaux invités": "Close the event to new guests",
+  "Les personnes déjà inscrites gardent l'accès. Le lien ne permet plus de rejoindre.": "People who already joined keep access. The link no longer lets anyone join.",
+  "L'événement est fermé aux nouveaux invités": "The event is closed to new guests",
+  "L'événement est rouvert aux nouveaux invités": "The event is open to new guests again",
   "Partager…": "Share…",
   "Lien copié": "Link copied",
   "Itinéraire": "Directions",
@@ -443,6 +452,9 @@ export const TR = {
   "Cette soirée est passée.": "Bu parti sona erdi.",
   "Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.":
     "Sayfayı artık yalnızca daha önce katılmış davetliler açabilir. Kişisel bağlantınızı açın ya da bağlantıyı daha önce kullandığınız telefondan veya tarayıcıdan açın. Olmazsa organizatöre sorun.",
+  "Les inscriptions sont fermées.": "Kayıtlar kapalı.",
+  "L'organisateur a fermé l'événement aux nouveaux invités. Déjà inscrit·e ? Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé.":
+    "Organizatör etkinliği yeni davetlilere kapattı. Daha önce katıldınız mı? Kişisel bağlantınızı açın ya da bağlantıyı daha önce kullandığınız telefondan veya tarayıcıdan açın.",
   "{n} personne vient déjà": "Şimdiden {n} kişi geliyor",
   "{n} personnes viennent déjà": "Şimdiden {n} kişi geliyor",
   "Comment vous appelez-vous ?": "Adınız ne?",
@@ -501,6 +513,12 @@ export const TR = {
   "Votre événement est en ligne&nbsp;!": "Etkinliğiniz yayında!",
   "Invitez du monde": "İnsanları davet edin",
   "Toute personne ayant ce lien peut rejoindre.": "Bu bağlantıya sahip herkes katılabilir.",
+  "Événement fermé aux nouveaux invités : ce lien n'ouvre plus la page qu'aux personnes déjà inscrites.":
+    "Etkinlik yeni davetlilere kapalı: bu bağlantı sayfayı artık yalnızca daha önce katılmış kişilere açıyor.",
+  "Fermer l'événement aux nouveaux invités": "Etkinliği yeni davetlilere kapat",
+  "Les personnes déjà inscrites gardent l'accès. Le lien ne permet plus de rejoindre.": "Daha önce katılmış kişiler erişmeye devam eder. Bağlantıyla artık katılmak mümkün olmaz.",
+  "L'événement est fermé aux nouveaux invités": "Etkinlik yeni davetlilere kapatıldı",
+  "L'événement est rouvert aux nouveaux invités": "Etkinlik yeni davetlilere yeniden açıldı",
   "Partager…": "Paylaş…",
   "Lien copié": "Bağlantı kopyalandı",
   "Itinéraire": "Yol tarifi",

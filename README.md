@@ -14,6 +14,7 @@ guests add songs to the host's Spotify playlist from the app (no Spotify account
 guests say who comes with them (+1/+N, names optional; companions count in the totals and show in the guest list; the host sets how many each guest may bring),
 host can remove a guest or merge a duplicate guest into the original (comments, reactions, songs and RSVP move over; the duplicate's link keeps opening the original via `guest_aliases`),
 once the party is over (noon Paris time the day after the event date) the link stops letting new people join: only guests already inside (anyone who joined with their name, whatever their RSVP) can still open the page, and the join screen says the party is over,
+the host can close the event to new guests at any time ("Fermer l'événement aux nouveaux invités", in the "Invitez du monde" card): the link then lets nobody new join, people already in keep access, and the join screen says joining is closed,
 a personal link ("Mon lien personnel", at the bottom of the event page) that opens the event as you on another phone or browser, also after the party is over,
 app in French, English and Turkish (FR / EN / TR switch), host-chosen colors and background picture via floating organizer-only buttons (resized in the browser, stored in D1).
 
@@ -141,7 +142,15 @@ and `npm run smoke`.
   or remove the creator (`isOwner`, the oldest host) and can't delete the event.
 - **Removed guests**: their token hashes go to `removed_guests`, so the same
   browser can't join again and sees "you were removed". A browser with no memory of the event
-  (private window, other phone) can still join with the link; only the after-party closing stops that.
+  (private window, other phone) can still join with the link, until a host closes the event to
+  new guests (below) or the party is over.
+- **Closing the event to new guests**: any host (creator or co-host) can switch it on and off
+  (`PUT /api/parties/:id/join-settings`, column `events.join_locked`). While it is on, joining is
+  refused with 403 and the join screen says so (`preview.locked`); guests already in, their tokens
+  and their personal links keep working. The Worker adds the column itself the first time a host
+  uses the setting if migration 0013 isn't applied (until then every event reads as open). On a
+  database where the Worker added it, `0013_join_locked.sql` would fail with "duplicate column
+  name": record it as applied instead, as its comment says.
 - **Spotify**: the consent link only works in the browser that asked for it (a short-lived
   `spotify_state` cookie), and tokens are stored encrypted (AES-GCM, key derived from
   `SPOTIFY_CLIENT_SECRET`; changing that secret means hosts reconnect).
@@ -183,8 +192,9 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | Method | Path | Auth | What |
 | --- | --- | --- | --- |
 | POST | `/api/parties` | none | Create event `{title, date, time?, address?, description?, hostName}` → `{eventId, guest:{id, token}}` |
-| GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests}`. Without: `{preview}` for the join screen |
-| POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}`. 403 once the party is over (`preview.closed`) |
+| GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests, joining: {locked}, …}`. Without: `{preview}` for the join screen (`closed`, `locked`, `removed` say why joining is refused) |
+| POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}`. 403 once the party is over (`preview.closed`) or while a host has closed the event to new guests (`preview.locked`) |
+| PUT | `/api/parties/:id/join-settings` | host | `{locked: true \| false}`: close the event to new guests, or reopen it → full event |
 | PUT | `/api/parties/:id/rsvp` | guest | `{status: going \| maybe \| not_going}` |
 | PATCH | `/api/parties/:id/me` | guest | Rename yourself `{name}` |
 | PATCH | `/api/parties/:id` | host | Edit event fields (incl. `theme`, `playlist_url`, `playlist_note`) |

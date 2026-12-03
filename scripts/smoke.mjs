@@ -67,6 +67,30 @@ check("rsvp without token rejected", (await call(`/parties/${eventId}/rsvp`, { m
   await call(`/parties/${eventId}/plus-ones-settings`, { method: "PUT", body: { max: 10 }, token: host.token });
 }
 
+// Closing the event to new guests
+{
+  const lock = (locked, token) => call(`/parties/${eventId}/join-settings`, { method: "PUT", body: { locked }, token });
+  check("event is open to new guests by default", (await call(`/parties/${eventId}`)).data.preview?.locked === false && full.data.joining?.locked === false);
+  check("guest cannot close the event", (await lock(true, guest.token)).status === 403);
+  check("closing needs a token", (await lock(true)).status === 401);
+  check("bad join setting rejected", (await lock("yes", host.token)).status === 400);
+  const closed = await lock(true, host.token);
+  check("host closes the event to new guests", closed.status === 200 && closed.data.joining?.locked === true && closed.data.guests.length === 2);
+  check("preview says locked", (await call(`/parties/${eventId}`)).data.preview?.locked === true);
+  const refused = await call(`/parties/${eventId}/join`, { method: "POST", body: { name: "Late" } });
+  check("joining a closed event rejected", refused.status === 403 && /ferm/.test(refused.data?.error || ""));
+  const still = await call(`/parties/${eventId}`, { token: guest.token });
+  check("guest already in still opens the event", still.data.me?.name === "Guest" && still.data.joining?.locked === true);
+  await call(`/parties/${eventId}/guests/${guest.id}/host`, { method: "PUT", body: { isHost: true }, token: host.token });
+  const reopened = await lock(false, guest.token);
+  check("co-host reopens the event", reopened.status === 200 && reopened.data.joining?.locked === false);
+  await call(`/parties/${eventId}/guests/${guest.id}/host`, { method: "PUT", body: { isHost: false }, token: host.token });
+  check("preview is open again", (await call(`/parties/${eventId}`)).data.preview?.locked === false);
+  const late = await call(`/parties/${eventId}/join`, { method: "POST", body: { name: "Late" } });
+  check("joining works again", late.status === 201 && !!late.data.guest?.token);
+  await call(`/parties/${eventId}/guests/${late.data.guest.id}`, { method: "DELETE", token: host.token }); // leave the guest list as it was
+}
+
 check("guest cannot edit event", (await call(`/parties/${eventId}`, { method: "PATCH", body: { title: "x" }, token: guest.token })).status === 403);
 const edited = await call(`/parties/${eventId}`, { method: "PATCH", body: { title: "Renamed" }, token: host.token });
 check("host can edit event", edited.data.event?.title === "Renamed");

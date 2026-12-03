@@ -111,6 +111,11 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 .share-buttons { display: flex; gap: 8px; }
 .share-buttons > * { flex: 1; }
 .whatsapp { background: #25d366; border-color: #25d366; color: #fff; }
+.share-locked { display: flex; align-items: flex-start; gap: 8px; font-weight: 600; }
+.share-locked .icon { flex: none; margin-top: 2px; }
+.photo-setting.join-setting { align-items: flex-start; }
+.photo-setting.join-setting input { margin-top: 1px; }
+.join-setting-title { display: block; font-weight: 600; color: var(--text); }
 
 .description { white-space: pre-wrap; }
 
