@@ -374,7 +374,7 @@ app.get("/parties/:id", async (c) => {
       .first<{ host: string | null; going: number }>(),
   );
   return c.json({
-    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0 },
+    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event) },
   });
 });
 
@@ -456,9 +456,25 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   return c.json(await fullEvent(c.env, event, meNow));
 });
 
+// Once the party is over, the link stops letting new people in: only guests who already
+// joined (with their name, whatever their RSVP) keep access. "Over" = noon (Paris time) the
+// day after the event date, so late arrivals after midnight can still join.
+function joinClosed(event: EventRow, now = new Date()): boolean {
+  const next = new Date(`${event.date}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const closesAt = `${next.toISOString().slice(0, 10)} 12:00`;
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: PARTY_TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(now)
+      .map((p) => [p.type, p.value]),
+  );
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}` >= closesAt;
+}
+
 // Guest joins with just a name and gets a token back.
 app.post("/parties/:id/join", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
+  if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.");
   const name = str((await body(c)).name, "name", LIMITS.name, true);
   const { stmt, guest } = await insertGuest(c.env.DB, event.id, name, false);
   await stmt.run();
