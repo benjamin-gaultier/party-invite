@@ -922,6 +922,11 @@ function renderJoin(eventId, preview) {
       preview,
       `<p class="hero-invite">${icon("mail")} ${preview.hostName ? `${esc(preview.hostName)} vous ${preview.hostName.includes(" et ") ? "invitent" : "invite"} à` : "Vous êtes invité·e à"}</p>`,
     )}
+    ${preview.closed ? `
+    <div class="card stack center">
+      <p><strong>Cette soirée est passée.</strong></p>
+      <p class="muted small">Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.</p>
+    </div>` : `
     ${preview.going ? `<p class="center muted small going-line">${icon("users")} ${preview.going} ${preview.going > 1 ? "personnes viennent" : "personne vient"} déjà</p>` : ""}
     <form id="join" class="card stack" autocomplete="off">
       <label>Comment vous appelez-vous ?
@@ -929,9 +934,10 @@ function renderJoin(eventId, preview) {
       </label>
       <button class="primary" type="submit">Rejoindre la soirée</button>
       <p class="muted small center">Pas besoin de compte. Ce navigateur se souviendra de vous.</p>
-    </form>
+    </form>`}
   `;
   const form = document.getElementById("join");
+  if (!form) return;
   form.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const name = new FormData(form).get("name").trim();

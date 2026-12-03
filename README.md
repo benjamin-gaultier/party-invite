@@ -13,6 +13,7 @@ embedded player and a message for guests, comment wall (refreshes every 8 second
 guests add songs to the host's Spotify playlist from the app (no Spotify account needed),
 guests say who comes with them (+1/+N, names optional; companions count in the totals and show in the guest list; the host sets how many each guest may bring),
 host can remove a guest or merge a duplicate guest into the original (comments, reactions, songs and RSVP move over; the duplicate's link keeps opening the original via `guest_aliases`),
+once the party is over (noon Paris time the day after the event date) the link stops letting new people join: only guests already inside (anyone who joined with their name, whatever their RSVP) can still open the page, and the join screen says the party is over,
 app in French, host-chosen colors and background picture via floating organizer-only buttons (resized in the browser, stored in D1).
 
 **Next:** shared checklist/notes, link previews and polish.
@@ -106,7 +107,7 @@ migrations and then deploys.
 | --- | --- | --- | --- |
 | POST | `/api/parties` | none | Create event `{title, date, time?, address?, description?, hostName}` → `{eventId, guest:{id, token}}` |
 | GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests}`. Without: `{preview}` for the join screen |
-| POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}` |
+| POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}`. 403 once the party is over (`preview.closed`) |
 | PUT | `/api/parties/:id/rsvp` | guest | `{status: going \| maybe \| not_going}` |
 | PATCH | `/api/parties/:id/me` | guest | Rename yourself `{name}` |
 | PATCH | `/api/parties/:id` | host | Edit event fields (incl. `theme`, `playlist_url`, `playlist_note`) |

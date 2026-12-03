@@ -252,6 +252,16 @@ check("other event untouched", (await call(`/parties/${otherEvent.data.eventId}`
 check("unknown event -> 404", (await call("/parties/nope")).status === 404);
 check("missing title -> 400", (await call("/parties", { method: "POST", body: { date: "2030-01-01", hostName: "X" } })).status === 400);
 
+// After the party: the link no longer lets new people in, guests already inside keep access.
+{
+  const past = await call("/parties", { method: "POST", body: { title: "Past party", date: "2020-01-01", hostName: "H" } });
+  const pastId = past.data.eventId;
+  check("past event preview says closed", (await call(`/parties/${pastId}`)).data.preview?.closed === true);
+  check("future event preview is open", (await call(`/parties/${otherEvent.data.eventId}`)).data.preview?.closed === false);
+  check("joining a past event rejected", (await call(`/parties/${pastId}/join`, { method: "POST", body: { name: "Late" } })).status === 403);
+  check("host of a past event still gets in", (await call(`/parties/${pastId}`, { token: past.data.guest.token })).data.me?.name === "H");
+}
+
 const spa = await fetch(base + `/e/${eventId}`);
 check("event URL serves the app", spa.status === 200 && (await spa.text()).includes("app.js"));
 
