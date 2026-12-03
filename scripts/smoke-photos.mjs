@@ -67,6 +67,26 @@ check("host still can", (await call(`/parties/${eventId}/photos`, { method: "POS
 await call(`/parties/${eventId}`, { method: "PATCH", body: { date: today }, token: host.token });
 check("on the day guests can upload", (await call(`/parties/${eventId}`, { token: guest.token })).data.photos.canUpload === true);
 
+// Live updates (the event revision, see scripts/smoke-live.mjs): album changes move it on.
+{
+  const poll = async (rev) => (await call(`/parties/${eventId}${rev ? `?rev=${encodeURIComponent(rev)}` : ""}`, { token: host.token })).data;
+  const rev0 = (await poll()).rev;
+  check("idle poll -> unchanged", typeof rev0 === "string" && (await poll(rev0)).unchanged === true);
+  const more = await call(`/parties/${eventId}/photos`, { method: "POST", form: photoForm(), token: guest.token });
+  const seen = await poll(rev0);
+  check("a new photo shows on the next poll", more.status === 201 && more.headers.get("X-Event-Rev") === seen.rev && seen.rev !== rev0 && seen.photos.photos.some((p) => p.id === more.data.id));
+  const less = await call(`/parties/${eventId}/photos/${more.data.id}`, { method: "DELETE", token: guest.token });
+  const after = await poll(seen.rev);
+  check("a deleted photo is gone on the next poll", less.headers.get("X-Event-Rev") === after.rev && !after.photos.photos.some((p) => p.id === more.data.id));
+  // A picture for a comment shows nowhere until a comment names it: the revision stays.
+  const pic = await fetch(`${base}/api/parties/${eventId}/comment-images`, { method: "POST", headers: { Authorization: `Bearer ${guest.token}`, "Content-Type": "image/jpeg" }, body: jpeg(800) });
+  const picId = (await pic.json()).id;
+  check("a comment picture alone leaves the revision", pic.status === 201 && pic.headers.get("X-Event-Rev") === null && (await poll(after.rev)).unchanged === true);
+  const said = await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `[img:${picId}:10x10]` }, token: guest.token });
+  check("the comment that carries it moves the revision on", said.status === 201 && (await poll(after.rev)).comments?.length === 1);
+  check("refused uploads leave the revision", (await call(`/parties/${eventId}/photos`, { method: "POST", form: photoForm({ width: "abc" }), token: guest.token })).status === 400 && (await poll(said.headers.get("X-Event-Rev"))).unchanged === true);
+}
+
 // Host deletes any photo
 const hostDel = await call(`/parties/${eventId}/photos/${photoId}`, { method: "DELETE", token: host.token });
 check("host deletes a guest's photo", hostDel.status === 200 && hostDel.data.photos.photos.length === 1);
@@ -80,8 +100,18 @@ const merged = await call(`/parties/${eventId}/guests/${dupId}?into=${guestId}`,
 check("merge moves photos", merged.data.photos.photos.find((p) => p.id === dupPhoto)?.guestId === guestId);
 const otherPhoto = (await call(`/parties/${eventId}/photos`, { method: "POST", form: photoForm(), token: other.token })).data.id;
 const otherId = (await call(`/parties/${eventId}`, { token: other.token })).data.me.id;
+// Their comment pictures too: the one in their comment and one they uploaded without posting it.
+const commentPicture = async (token) => (await (await fetch(`${base}/api/parties/${eventId}/comment-images`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "image/jpeg" }, body: jpeg(600) })).json()).id;
+const pictureStatus = async (id) => (await call(`/parties/${eventId}/comment-images/${id}`)).status;
+const [otherPosted, otherLoose, hostPosted] = [await commentPicture(other.token), await commentPicture(other.token), await commentPicture(host.token)];
+await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `bye\n[img:${otherPosted}:10x10]` }, token: other.token });
+await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `[img:${hostPosted}:10x10]` }, token: host.token });
 await call(`/parties/${eventId}/guests/${otherId}`, { method: "DELETE", token: host.token });
 check("removed guest's photos are gone", (await call(`/parties/${eventId}/photos/${otherPhoto}`)).status === 404);
+// The files are deleted right after the answer: give it a moment.
+for (let i = 0; i < 50 && ((await pictureStatus(otherPosted)) !== 404 || (await pictureStatus(otherLoose)) !== 404); i++) await new Promise((r) => setTimeout(r, 100));
+check("removed guest's comment pictures are gone (posted and not posted)", (await pictureStatus(otherPosted)) === 404 && (await pictureStatus(otherLoose)) === 404);
+check("another guest's comment picture stays", (await pictureStatus(hostPosted)) === 200);
 
 // Deleting the event removes everything
 await call(`/parties/${eventId}`, { method: "DELETE", token: host.token });

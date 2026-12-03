@@ -111,6 +111,11 @@ button.link { background: none; border: none; padding: 0; color: var(--accent); 
 .share-buttons { display: flex; gap: 8px; }
 .share-buttons > * { flex: 1; }
 .whatsapp { background: #25d366; border-color: #25d366; color: #fff; }
+.share-locked { display: flex; align-items: flex-start; gap: 8px; font-weight: 600; }
+.share-locked .icon { flex: none; margin-top: 2px; }
+.photo-setting.join-setting { align-items: flex-start; }
+.photo-setting.join-setting input { margin-top: 1px; }
+.join-setting-title { display: block; font-weight: 600; color: var(--text); }
 
 .description { white-space: pre-wrap; }
 
@@ -193,6 +198,9 @@ iframe.spotify { width: 100%; border: 0; border-radius: 12px; display: block; ba
   overflow-y: auto;
 }
 .comments li.empty { background: none; border: none; padding: 0; }
+/* "Voir les commentaires plus anciens", above the oldest comment loaded. */
+.comments li.older { display: flex; justify-content: center; flex: none; padding: 4px 0 8px; background: none; border: none; }
+.comments li.older button:disabled { opacity: 0.6; text-decoration: none; }
 .comments p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mention { color: var(--accent); font-weight: 600; }
 .mention.me { background: var(--accent-soft); border-radius: 4px; padding: 0 2px; }
@@ -249,6 +257,11 @@ iframe.spotify { width: 100%; border: 0; border-radius: 12px; display: block; ba
 .track-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-side { flex: none; font-size: 0.85rem; color: var(--muted); max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add-song { padding: 6px 12px; font-size: 0.85rem; background: #1db954; border-color: #1db954; color: #fff; }
+/* Removing a song: a small trash button at the end of the row (the row stays 52px high). */
+.song-del { flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; border: none; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--muted); }
+.song-del .icon { width: 18px; height: 18px; }
+.song-del:hover, .song-del:focus-visible { color: #e5484d; }
+.song-del:disabled { opacity: 0.5; }
 .connect-box { border: 1px dashed var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .connect-box p { margin: 0; }
 
@@ -551,6 +564,11 @@ button.link.remove-guest { color: #e5484d; margin-top: 18px; }
 .self-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 20px; }
 .self-links .link { display: inline-flex; align-items: center; gap: 6px; }
 .personal-dialog .share-row { margin: 12px 0 8px; }
+
+/* "Ajouter au calendrier" dialog: two choices, each with a line of help */
+.calendar-dialog > .btn, .calendar-dialog > button:not(.link) { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; box-sizing: border-box; text-align: center; text-decoration: none; }
+.calendar-dialog > p + .btn { margin-top: 12px; }
+.calendar-dialog .calendar-hint { margin: 6px 0 0; }
 
 /* Quoted replies */
 .quote { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%; margin: 4px 0 2px; padding: 4px 10px; text-align: left; border: none; border-left: 3px solid var(--accent); border-radius: 8px; background: color-mix(in srgb, var(--accent) 8%, transparent); color: inherit; font-weight: 400; font-size: 0.85rem; line-height: 1.35; }
@@ -983,3 +1001,44 @@ body.has-bg .topbar.lang-only .lang-switch { background: var(--card); }
 .topbar .hello { min-width: 0; }
 .topbar .bell { flex: none; }
 .topbar .hello > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- "Qui apporte quoi ?": the shared list of things to bring ---------- */
+.items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 8px 8px 12px; border-radius: 14px; background: var(--fill, var(--bg)); min-height: 52px; }
+.item-main { flex: 1 1 110px; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.item-text { font-weight: 700; line-height: 1.3; overflow-wrap: anywhere; }
+.item.taken .item-text { font-weight: 600; color: var(--muted); }
+.item-who { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 0.875rem; line-height: 1.3; }
+.item-who .avatar, .item-who .badge { flex: none; }
+.item-name { min-width: 0; overflow-wrap: anywhere; }
+.item.mine { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.item-actions { flex: none; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.item-actions button { min-height: 0; border: none; }
+.item-claim { padding: 9px 12px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: 0.875rem; }
+.item-release { padding: 9px 12px; border-radius: 999px; background: var(--card); color: var(--text); font-size: 0.875rem; }
+.item-del { width: 36px; height: 36px; padding: 0; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--muted); }
+.item-del .icon { width: 18px; height: 18px; }
+.item-del:hover, .item-del:focus-visible { color: #e5484d; }
+/* The host's "Aa" button sits over the title only: the list keeps the full width. */
+.items-card[data-card]:has(> .card-edit) > .items-live { padding-right: 0; }
+.items-card:has(> .card-edit) h2 { padding-right: 40px; }
+.items-live > * + * { margin-top: 12px; }
+.items-live > .items-count { margin-top: 2px; }
+.item-add { display: flex; gap: 8px; }
+.item-add input { flex: 1; min-width: 0; font-size: 1rem; }
+.item-add button { flex: none; }
+
+@container (max-width: 260px) {
+  .item { padding: 8px; }
+  .item-main { flex-basis: 100%; }
+  .item-add { flex-direction: column; }
+  .items-card:has(> .card-edit) h2 { padding-right: 22px; }
+}
+
+/* Privacy note (/confidentialite) and the small link that leads to it */
+.site-footer { margin: 4px 0 0; }
+.site-footer a { color: var(--muted); }
+.self-links a.link { font-weight: 500; }
+.privacy-section p { margin: 0; line-height: 1.5; }
+.privacy-section a { overflow-wrap: anywhere; }
+.topbar button.link { text-decoration: none; font-weight: 600; font-size: inherit; }

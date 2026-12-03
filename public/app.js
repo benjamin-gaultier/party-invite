@@ -1,5 +1,6 @@
 // Party Invite frontend: no framework, no build step.
-// Routes: "/" (create an event), "/mes-evenements" (hosted + joined events) and "/e/:id" (an event).
+// Routes: "/" (create an event), "/mes-evenements" (hosted + joined events), "/e/:id" (an event)
+// and "/confidentialite" (the privacy note).
 
 import { EN, TR } from "./i18n.js";
 
@@ -216,13 +217,16 @@ async function api(path, { method = "GET", body, token } = {}) {
   const headers = { "X-Lang": LANG };
   if (body) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
+  const wrote = trackWrite(method, path);
   let res;
   try {
     res = await fetch(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   } catch {
+    wrote?.(null);
     throw new Error(t("Impossible de joindre le serveur. Vérifiez votre connexion, ou désactivez votre bloqueur de pubs pour ce site."));
   }
   const data = await res.json().catch(() => ({}));
+  wrote?.(res, data);
   if (!res.ok) {
     const err = new Error(data.error || t("Erreur ({status})", { status: res.status }));
     err.status = res.status;
@@ -306,6 +310,7 @@ const ICONS = {
   pinned: '<path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2v.8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
   copy: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  list: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
   party: '<path d="M5.8 11.3 2 22l10.7-3.8"/><path d="M11 13c1.9 1.9 2.8 4.2 2 5-.8.8-3.1-.1-5-2s-2.8-4.2-2-5c.8-.8 3.1.1 5 2Z"/><path d="M4 3h.01M22 8h.01M15 2h.01M22 20h.01M22 2l-2.2.8a2.9 2.9 0 0 0-2 3.1c.1.9-.6 1.6-1.4 1.6H16c-.9 0-1.6.6-1.8 1.4L14 10M22 13l-.8-.3c-.9-.3-1.8.2-2 1.1-.1.7-.7 1.2-1.4 1.2H17M11 2l.3.8c.3.9-.2 1.8-1.1 2-.7.1-1.2.7-1.2 1.4V7"/>',
 };
 function icon(name, cls = "") {
@@ -371,6 +376,47 @@ function eventHero(eventId, ev, extra = "") {
     </header>`;
 }
 
+// ---------- add to calendar ----------
+// Dates and times are Paris wall-clock values (see src/ics.ts, which builds the .ics file the
+// same way): an event with a time lasts 4 hours, one without is an all-day event.
+const CALENDAR_HOURS = 4;
+
+// "20300601T200000/20300602T000000", or "20300601/20300602" for a whole day; null for a broken date.
+function calendarDates(date, time) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "") || (time && !/^\d{2}:\d{2}$/.test(time))) return null;
+  const [y, m, d] = date.split("-").map(Number);
+  const [hh, mm] = time ? time.split(":").map(Number) : [0, 0];
+  const stamp = (addDays, addHours) => {
+    const at = new Date(Date.UTC(y, m - 1, d + addDays, hh + addHours, mm)).toISOString(); // wall clock, moved as if UTC
+    return time ? at.slice(0, 16).replace(/[-:]/g, "") + "00" : at.slice(0, 10).replace(/-/g, "");
+  };
+  return time ? `${stamp(0, 0)}/${stamp(0, CALENDAR_HOURS)}` : `${stamp(0, 0)}/${stamp(1, 0)}`;
+}
+
+// Google Calendar's "new event" page, filled in. The link in the details is the event's
+// public link, never the personal one.
+function googleCalendarUrl(eventId, ev) {
+  const dates = calendarDates(ev.date, ev.time);
+  if (!dates) return null;
+  const q = new URLSearchParams({ action: "TEMPLATE", text: ev.title, dates, ctz: "Europe/Paris" });
+  if (ev.address) q.set("location", ev.address);
+  q.set("details", [ev.description, shareUrl(eventId)].filter(Boolean).join("\n\n"));
+  return `https://calendar.google.com/calendar/render?${q}`;
+}
+
+// The party is over at noon (Paris time) the day after its date: same rule as joinClosed in src/index.ts.
+function partyOver(date, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || "")) return true;
+  const next = new Date(`${date}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .formatToParts(now)
+      .map((part) => [part.type, part.value]),
+  );
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}` >= `${next.toISOString().slice(0, 10)} 12:00`;
+}
+
 function mapsUrl(address) {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(address)}`;
 }
@@ -411,7 +457,7 @@ function shareUrl(eventId) {
 }
 
 function navigate(path) {
-  history.pushState(null, "", path);
+  history.pushState({ inApp: true }, "", path); // inApp: there is a page of this app to go back to
   route();
 }
 
@@ -484,6 +530,7 @@ const CARDS = [
   ["info", "Adresse et description"],
   ["rsvp", "Vous venez ?"],
   ["guests", "Invités"],
+  ["items", "Qui apporte quoi ?"],
   ["music", "Playlist"],
   ["photos", "Photos"],
   ["comments", "Commentaires"],
@@ -986,7 +1033,7 @@ function renderHome() {
       </label>
       <button class="primary" type="submit">${t("Créer l'événement et obtenir le lien")}</button>
     </form>
-
+    ${siteFooter()}
   `;
 
   const form = document.getElementById("create");
@@ -1039,6 +1086,7 @@ function renderMine() {
       ${offline ? `<p class="muted small center">${t("Hors ligne : liste enregistrée sur cet appareil.")}</p>` : ""}
       ${section(`${icon("crown")} ${t("J'organise")}`, sorted.filter((e) => e.isHost), t(`Aucun pour l'instant. <a href="/">Créez un événement</a> !`))}
       ${section(`${icon("mail")} ${t("Je suis invité·e")}`, sorted.filter((e) => !e.isHost), t("Quand quelqu'un vous envoie un lien et que vous le rejoignez, il apparaîtra ici."))}
+      ${siteFooter()}
     `;
   };
 
@@ -1140,6 +1188,10 @@ function renderJoin(eventId, preview) {
     <div class="card stack center">
       <p><strong>${t("Cette soirée est passée.")}</strong></p>
       <p class="muted small">${t("Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé. Sinon, demandez à l'organisateur.")}</p>
+    </div>` : preview.locked ? `
+    <div class="card stack center">
+      <p><strong>${t("Les inscriptions sont fermées.")}</strong></p>
+      <p class="muted small">${t("L'organisateur a fermé l'événement aux nouveaux invités. Déjà inscrit·e ? Ouvrez votre lien personnel, ou le lien depuis le téléphone ou le navigateur que vous aviez utilisé.")}</p>
     </div>` : `
     ${preview.going ? `<p class="center muted small going-line">${icon("users")} ${tn(preview.going, "{n} personne vient déjà", "{n} personnes viennent déjà")}</p>` : ""}
     <form id="join" class="card stack" autocomplete="off">
@@ -1149,6 +1201,7 @@ function renderJoin(eventId, preview) {
       <button class="primary" type="submit">${t("Rejoindre la soirée")}</button>
       <p class="muted small center">${t("Pas besoin de compte. Ce navigateur se souviendra de vous.")}</p>
     </form>`}
+    ${siteFooter()}
   `;
   const form = document.getElementById("join");
   if (!form) return;
@@ -1293,7 +1346,8 @@ function renderSpace(eventId, data) {
   document.title = `${event.title} · Party Invite`;
   const html = spaceHtml(eventId, data, identity);
   app.innerHTML = html;
-  const comments = setupComments(eventId, me, data.comments || [], identity.token, data.guests || []);
+  if (space?.eventId !== eventId) liveFullAt = Date.now(); // a page that just opened has everything
+  const comments = setupComments(eventId, me, data, identity.token, data.guests || []);
   space = { eventId, data, token: identity.token, parts: liveParts(html), comments, list: document.getElementById("comments") };
   for (const key of space.parts.keys()) bindLive(key);
   bindFrame();
@@ -1334,6 +1388,7 @@ function spaceHtml(eventId, data, identity) {
   const plusMax = data.plusOnes?.max ?? 0;
   const plusChoices = PLUS_ONES_CHOICES.some(([v]) => v === plusMax) ? PLUS_ONES_CHOICES : [...PLUS_ONES_CHOICES, [plusMax, `+${plusMax}`]].sort((a, b) => a[0] - b[0]);
   const style = parseStyle(event.color);
+  const locked = !!data.joining?.locked; // the host closed the event to new guests
 
   return `
     <nav class="topbar"><a href="/mes-evenements">← ${t("Mes événements")}</a><span class="topbar-right"><span class="hello">${avatar(me.name, "sm")} <span>${t("Salut {name}", { name: esc(me.name) })}</span></span>${langSwitch()}<button class="bell" id="bell" aria-expanded="false" aria-label="${esc(t("Notifications"))}">${icon("bell")}<span class="bell-count" id="bell-count" hidden></span></button></span></nav>
@@ -1349,9 +1404,13 @@ function spaceHtml(eventId, data, identity) {
 
     ${
       me.isHost
-        ? `<section class="card share ${identity?.justCreated ? "highlight" : ""}">
+        ? `<section data-live="share" class="card share ${identity?.justCreated ? "highlight" : ""}">
             <h2>${identity?.justCreated ? t("Votre événement est en ligne&nbsp;!") : t("Invitez du monde")}</h2>
-            <p class="muted small">${t("Toute personne ayant ce lien peut rejoindre.")}</p>
+            ${
+              locked
+                ? `<p class="share-locked small">${icon("lock")} <span>${t("Événement fermé aux nouveaux invités : ce lien n'ouvre plus la page qu'aux personnes déjà inscrites.")}</span></p>`
+                : `<p class="muted small">${t("Toute personne ayant ce lien peut rejoindre.")}</p>`
+            }
             <div class="share-row">
               <input readonly value="${esc(shareUrl(eventId))}" id="share-url">
               <button id="copy">${t("Copier")}</button>
@@ -1360,12 +1419,15 @@ function spaceHtml(eventId, data, identity) {
               <a class="btn whatsapp" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`${event.title} ${shareUrl(eventId)}`)}">WhatsApp</a>
               <button id="native-share" hidden>${t("Partager…")}</button>
             </div>
+            <label class="photo-setting join-setting small"><input type="checkbox" id="join-locked" ${locked ? "checked" : ""}>
+              <span><span class="join-setting-title">${t("Fermer l'événement aux nouveaux invités")}</span>
+              ${t("Les personnes déjà inscrites gardent l'accès. Le lien ne permet plus de rejoindre.")}</span></label>
           </section>`
         : ""
     }
 
     ${
-      event.address || event.description || me.isHost
+      event.address || event.description || me.isHost || !partyOver(event.date)
         ? `<section data-live="info" data-card="info" class="card event-info">
             ${
               event.address
@@ -1377,6 +1439,7 @@ function spaceHtml(eventId, data, identity) {
                 : ""
             }
             ${event.description ? `<p class="description">${esc(event.description)}</p>` : ""}
+            ${partyOver(event.date) ? "" : `<button class="place-go add-calendar" id="add-calendar">${icon("calendar")} ${t("Ajouter au calendrier")}</button>`}
             ${me.isHost ? `<button class="edit-details" id="edit">${icon("pencil")} ${t("Modifier les détails")}</button>` : ""}
           </section>`
         : ""
@@ -1414,6 +1477,8 @@ function spaceHtml(eventId, data, identity) {
       ${me.isHost && guests.length > 1 ? `<p class="muted small">${icon("crown")} ${t("Touchez un invité pour en faire un co-hôte, ou pour retirer un doublon.")}</p>` : ""}
     </section>
 
+    ${itemsSection(data)}
+
     ${live("music", musicSection(event, me, data.spotify))}
 
     ${live("photos", photosSection(eventId, event, me, data.photos))}
@@ -1450,7 +1515,7 @@ function spaceHtml(eventId, data, identity) {
       </form>
     </section>
 
-    <p class="center small self-links"><button class="link" id="rename">${t("Changer mon prénom")}</button><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button></p>
+    <p class="center small self-links"><button class="link" id="rename">${t("Changer mon prénom")}</button><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button><a class="link" href="/confidentialite">${t("Confidentialité")}</a></p>
 
     ${
       me.isHost
@@ -1535,8 +1600,14 @@ function bindLive(key) {
   const el = app.querySelector(`[data-live="${key}"]`);
   if (!el) return;
   if (key === "music") setupMusic(eventId, space.data, token);
+  if (key === "songs") setupSongs(eventId, token, el);
   if (key === "photos") setupPhotos(eventId, token);
-  if (key === "info") el.querySelector("#edit")?.addEventListener("click", () => renderEdit(eventId, space.data));
+  if (key === "share") setupShare(eventId, token);
+  if (key === "items") setupItems(eventId, token, el);
+  if (key === "info") {
+    el.querySelector("#edit")?.addEventListener("click", () => renderEdit(eventId, space.data));
+    el.querySelector("#add-calendar")?.addEventListener("click", () => calendarDialog(eventId, token));
+  }
   if (key === "guests") {
     for (const btn of el.querySelectorAll("[data-host-toggle]")) {
       btn.addEventListener("click", () => {
@@ -1654,25 +1725,44 @@ function bindFrame() {
   });
 
   document.getElementById("personal-link").addEventListener("click", () => personalLinkDialog(eventId, token));
+  setupItemAdd(eventId, token);
+}
 
-  if (me.isHost) {
-    document.getElementById("copy").addEventListener("click", async () => {
-      try {
-        await navigator.clipboard.writeText(shareUrl(eventId));
-      } catch {
-        document.getElementById("share-url").select();
-        document.execCommand("copy");
-      }
-      toast(t("Lien copié"));
-    });
-    const native = document.getElementById("native-share");
-    if (navigator.share) {
-      native.hidden = false;
-      native.addEventListener("click", () =>
-        navigator.share({ title: event.title, text: event.title, url: shareUrl(eventId) }).catch(() => {}),
-      );
+// The host's "Invitez du monde" card: the link, the share buttons and the switch that closes
+// the event to new guests. A live block, so another host's change shows up without a reload.
+function setupShare(eventId, token) {
+  document.getElementById("copy").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl(eventId));
+    } catch {
+      document.getElementById("share-url").select();
+      document.execCommand("copy");
     }
+    toast(t("Lien copié"));
+  });
+  const native = document.getElementById("native-share");
+  if (navigator.share) {
+    native.hidden = false;
+    native.addEventListener("click", () => {
+      const { title } = space.data.event;
+      navigator.share({ title, text: title, url: shareUrl(eventId) }).catch(() => {});
+    });
   }
+
+  document.getElementById("join-locked").addEventListener("change", async (ev) => {
+    const box = ev.currentTarget;
+    box.disabled = true;
+    try {
+      const next = await api(`/parties/${eventId}/join-settings`, { method: "PUT", body: { locked: box.checked }, token });
+      toast(box.checked ? t("L'événement est fermé aux nouveaux invités") : t("L'événement est rouvert aux nouveaux invités"));
+      box.disabled = false;
+      patchSpace(next, "share"); // forced: the box they just ticked has the focus
+    } catch (err) {
+      box.checked = !box.checked;
+      box.disabled = false;
+      toast(err.message);
+    }
+  });
 }
 
 // "Mon lien personnel": the link that opens this event as me on another phone or browser.
@@ -1708,6 +1798,43 @@ function personalLinkDialog(eventId, token) {
     native.hidden = false;
     native.addEventListener("click", () => navigator.share({ title: space.data.event.title, url }).catch(() => {}));
   }
+  dlg.showModal();
+}
+
+// "Ajouter au calendrier": the phone's calendar (an .ics file) or Google Calendar.
+// The .ics comes from the server as a real text/calendar page, which is what phones handle
+// best (iOS shows its "add to calendar" sheet). A link can't send the guest token, so the app
+// first asks for a short-lived download ticket and then sends the browser to the file.
+function calendarDialog(eventId, token) {
+  const { event } = space.data;
+  const google = googleCalendarUrl(eventId, event);
+  const dlg = document.createElement("dialog");
+  dlg.className = "card guest-menu calendar-dialog";
+  dlg.innerHTML = `
+    <h2>${icon("calendar")} ${t("Ajouter au calendrier")}</h2>
+    <p class="small"><strong>${esc(event.title)}</strong><br>${esc(formatWhen(event.date, event.time))}</p>
+    <button class="primary" data-act="ics">${icon("download")} ${t("Calendrier du téléphone")}</button>
+    <p class="muted small calendar-hint">${t("Apple, Outlook, Samsung… : ouvre ou télécharge un fichier .ics.")}</p>
+    ${google ? `<a class="btn" data-act="google" target="_blank" rel="noopener" href="${esc(google)}">${t("Google Agenda")}</a>` : ""}
+    ${event.time ? `<p class="muted small calendar-hint">${t("L'heure de fin n'est pas connue : {n} heures sont prévues, à ajuster dans votre calendrier.", { n: CALENDAR_HOURS })}</p>` : ""}
+    <button class="link" data-act="close">${t("Fermer")}</button>`;
+  document.body.append(dlg);
+  dlg.addEventListener("close", () => dlg.remove());
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
+  dlg.querySelector('[data-act="google"]')?.addEventListener("click", () => dlg.close());
+  const ics = dlg.querySelector('[data-act="ics"]');
+  ics.addEventListener("click", async () => {
+    ics.disabled = true;
+    try {
+      const { url } = await api(`/parties/${eventId}/calendar`, { method: "POST", token });
+      dlg.close();
+      location.assign(url); // a calendar file, not a page: the app stays open
+    } catch (err) {
+      ics.disabled = false;
+      toast(err.message);
+    }
+  });
   dlg.showModal();
 }
 
@@ -1819,18 +1946,29 @@ function musicSection(event, me, spotify = {}) {
       <div data-live="songs">${
         songs.length
           ? `<h3>${t("Ajoutées par les invités")} <span class="count">${songs.length}</span></h3>
-             <ul class="tracks added-songs">${songs.map((song) => trackItem(song, t("par {name}", { name: esc(song.addedBy) }))).join("")}</ul>`
+             <ul class="tracks added-songs">${songs
+               .map((song) =>
+                 trackItem(
+                   song,
+                   t("par {name}", { name: esc(song.addedBy) }),
+                   // Who may remove a song: the guest who added it, or a host (the server checks again).
+                   host || song.guestId === me.id
+                     ? `<button type="button" class="song-del" data-song-del="${esc(song.id)}" aria-label="${esc(t("Retirer « {title} » de la playlist", { title: song.title }))}" title="${esc(t("Retirer"))}">${icon("trash")}</button>`
+                     : "",
+                 ),
+               )
+               .join("")}</ul>`
           : ""
       }</div>
       ${hostControls}
     </section>`;
 }
 
-function trackItem(t, right) {
+function trackItem(t, right, after = "") {
   return `<li>
       ${t.image ? `<img src="${esc(t.image)}" alt="" width="40" height="40" loading="lazy">` : `<span class="cover">${icon("music")}</span>`}
       <span class="track-text"><strong>${esc(t.title)}</strong><span class="muted small">${esc(t.artists)}</span></span>
-      <span class="track-side">${right}</span>
+      <span class="track-side">${right}</span>${after}
     </li>`;
 }
 
@@ -1926,6 +2064,153 @@ function setupMusic(eventId, data, token) {
       // Re-fetch so the song list (and the embedded player) show the new song.
       renderSpace(eventId, await api(`/parties/${eventId}`, { token }));
     });
+  });
+}
+
+// The list of songs added through the app (live block "songs": bound again after each swap).
+// The trash button takes a song out of the playlist: shown to the guest who added it and to hosts.
+function setupSongs(eventId, token, el) {
+  el.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-song-del]");
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.songDel;
+    const song = (space?.data?.spotify?.songs || []).find((x) => x.id === id);
+    if (!confirm(t("Retirer « {title} » de la playlist ?", { title: song?.title || "" }))) return;
+    btn.disabled = true;
+    let failed = null;
+    try {
+      await api(`/parties/${eventId}/spotify/songs/${encodeURIComponent(id)}`, { method: "DELETE", token });
+      toast(t("Retirée de la playlist"));
+    } catch (err) {
+      failed = err;
+      toast(err.message);
+    }
+    btn.disabled = false;
+    // Re-fetch so the song list (and the embedded player) show the playlist without the song.
+    // After a refusal too when the song is gone (404) or Spotify was disconnected (409).
+    if (failed && ![404, 409].includes(failed.status)) return;
+    try {
+      const fresh = await api(`/parties/${eventId}`, { token });
+      if (space?.eventId === eventId && liveOnScreen()) renderSpace(eventId, fresh);
+    } catch {
+      // the next poll shows it
+    }
+  });
+}
+
+// ---------- "Qui apporte quoi ?": the shared list of things to bring ----------
+// Anyone inside the event adds an item and anyone takes a free one ("Je m'en occupe").
+// The title, the count and the list are a live block that follows the 8-second poll. The add
+// field sits outside of it, in the card itself, so the list keeps moving while someone types
+// and the field is never replaced under their fingers.
+// What may be done is decided here from the ids (the server checks again): release = my own
+// claim or a host; delete = a host, or the person who added it while nobody else has it.
+
+const ITEM_MAX = 80; // LIMITS.item in src/index.ts
+let itemDraft = ""; // what is typed in the add field, so a redraw of the whole page doesn't lose it
+let itemDraftEvent = null;
+let itemEdits = 0; // goes up with each change of mine, so an older poll answer isn't shown over it
+
+function itemsSection(data) {
+  const { me } = data;
+  const items = data.items || [];
+  const taken = items.filter((i) => i.claimedBy).length;
+  const row = (i) => {
+    const mine = i.claimedBy?.id === me.id;
+    const canRelease = i.claimedBy && (mine || me.isHost);
+    const canDelete = me.isHost || (i.addedBy?.id === me.id && (!i.claimedBy || mine));
+    return `<li class="item ${i.claimedBy ? "taken" : ""} ${mine ? "mine" : ""}">
+        <span class="item-main">
+          <span class="item-text">${esc(i.text)}</span>
+          ${i.claimedBy ? `<span class="item-who">${avatar(i.claimedBy.name, "sm")}<span class="item-name">${esc(i.claimedBy.name)}</span>${mine ? `<span class="badge you">${t("vous")}</span>` : ""}</span>` : ""}
+        </span>
+        <span class="item-actions">
+          ${i.claimedBy ? "" : `<button type="button" class="item-claim" data-item-claim="${esc(i.id)}">${t("Je m'en occupe")}</button>`}
+          ${canRelease ? `<button type="button" class="item-release" data-item-release="${esc(i.id)}">${t("Libérer")}</button>` : ""}
+          ${canDelete ? `<button type="button" class="item-del" data-item-del="${esc(i.id)}" aria-label="${esc(t("Supprimer « {text} »", { text: i.text }))}" title="${esc(t("Supprimer"))}">${icon("trash")}</button>` : ""}
+        </span>
+      </li>`;
+  };
+  return `
+    <section data-card="items" class="card items-card">
+      <div data-live="items" class="items-live">
+        <h2>${icon("list")} ${t("Qui apporte quoi ?")}${items.length ? ` <span class="count">${items.length}</span>` : ""}</h2>
+        ${
+          items.length
+            ? `<p class="muted small items-count">${t("{taken} sur {total} pris", { taken, total: items.length })}</p>
+               <ul class="items">${items.map(row).join("")}</ul>`
+            : me.isHost
+              ? `<p class="items-empty">${t("Listez ce qu'il faut apporter (chips, glaçons, dessert…) : chaque invité choisit ce dont il s'occupe.")}</p>`
+              : `<p class="muted small items-empty">${t("Rien dans la liste pour l'instant. Proposez quelque chose à apporter !")}</p>`
+        }
+      </div>
+      <form class="item-add" id="item-add" autocomplete="off">
+        <input type="text" name="text" maxlength="${ITEM_MAX}" enterkeyhint="done" aria-label="${esc(t("Chose à apporter"))}" placeholder="${esc(t("Chips, glaçons, dessert…"))}">
+        <button class="primary" type="submit">${t("Ajouter")}</button>
+      </form>
+    </section>`;
+}
+
+// Sends one change of the list, then shows the list the server answers with. When the server
+// says no (someone was faster, the item is gone…), says why and shows the list as it is now.
+// Returns true when the change went through.
+async function sendItem(eventId, token, button, path, options) {
+  if (button.disabled) return false;
+  button.disabled = true;
+  itemEdits++;
+  let items;
+  let answer = null;
+  let done = false;
+  try {
+    answer = await api(`/parties/${eventId}/items${path}`, { ...options, token });
+    ({ items } = answer);
+    done = true;
+  } catch (err) {
+    toast(err.message);
+    if ([403, 404, 409].includes(err.status)) items = await api(`/parties/${eventId}`, { token }).then((d) => d.items, () => null);
+  }
+  itemEdits++;
+  button.disabled = false;
+  if (items && space?.eventId === eventId && liveOnScreen()) {
+    patchSpace({ ...space.data, items }, "items"); // forced: they just acted here
+    keepRev(eventId, answer);
+  }
+  return done;
+}
+
+// The buttons of the list (live block: bound again after each swap).
+function setupItems(eventId, token, el) {
+  el.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-item-claim], [data-item-release], [data-item-del]");
+    if (!btn) return;
+    const { itemClaim, itemRelease, itemDel } = btn.dataset;
+    const id = encodeURIComponent(itemClaim || itemRelease || itemDel);
+    if (itemDel) {
+      const item = (space.data.items || []).find((i) => i.id === itemDel);
+      if (!confirm(t("Supprimer « {text} » de la liste ?", { text: item?.text ?? "" }))) return;
+      return sendItem(eventId, token, btn, `/${id}`, { method: "DELETE" });
+    }
+    sendItem(eventId, token, btn, `/${id}/claim`, { method: "PUT", body: { claimed: !!itemClaim } });
+  });
+}
+
+// The add field (part of the page frame: bound once per draw of the page).
+function setupItemAdd(eventId, token) {
+  const form = document.getElementById("item-add");
+  if (!form) return;
+  const input = form.querySelector("input");
+  if (itemDraftEvent !== eventId) itemDraft = ""; // another event's page
+  itemDraftEvent = eventId;
+  input.value = itemDraft;
+  input.addEventListener("input", () => (itemDraft = input.value));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const typed = input.value;
+    const text = typed.trim();
+    if (!text) return input.focus();
+    const added = await sendItem(eventId, token, form.querySelector("button"), "", { method: "POST", body: { text } });
+    // Ready for the next thing, unless they already typed on.
+    if (added && input.value === typed) input.value = itemDraft = "";
   });
 }
 
@@ -2169,12 +2454,59 @@ function openPhotoViewer(eventId, token, photoId) {
 // ---------- live updates ----------
 // While an event page is open we re-fetch it every few seconds (and as soon as the tab
 // comes back), then only swap the blocks that changed: comments, RSVPs, guests, songs…
-// Polling keeps it simple: D1 reads are cheap and nothing needs a socket to stay open.
+// Polling keeps it simple: nothing needs a socket to stay open.
+//
+// Most polls are tiny. The full event carries a revision (`data.rev`) that the server moves on
+// after every write; the poll sends it back (`?rev=`) and, while nothing changed, gets
+// {unchanged: true} instead of the whole event. `space.data.rev` is the revision of what is on
+// screen: it comes with the data that was actually shown, so anything that was fetched but not
+// shown (see the guards in liveTick) leaves it alone, and no revision (null) means "fetch
+// everything". As a safety net the whole event is fetched anyway every LIVE_FULL_EVERY, and
+// as soon as the tab comes back or the connection returns.
 
 const LIVE_EVERY = 8000;
+const LIVE_FULL_EVERY = 60000;
 let space = null; // the event page on screen: { eventId, data, token, parts, comments, list }
 let liveTimer = null;
 let liveBusy = false;
+let liveFullAt = 0; // when the whole event was last fetched
+let liveFullDue = false; // the next poll must fetch everything
+
+// "123.20300601.111" then "124.20300601.111": exactly one write between the two.
+function revFollows(before, after) {
+  if (!before || !after) return false;
+  const cut = (rev) => [Number(rev.slice(0, rev.indexOf("."))), rev.slice(rev.indexOf("."))];
+  const [a, restA] = cut(String(before));
+  const [b, restB] = cut(String(after));
+  return restA === restB && b === a + 1;
+}
+
+// Called by api() around each change sent for the event on screen. The server answers a write
+// with the event's new revision (`X-Event-Rev`). When it is the one right after ours, our own
+// change is the only thing that happened, so what the server answered is up to date: the
+// answer gets that revision (`answer.rev`), and the code that shows the answer keeps it
+// (the whole event: with the data; a part of it: keepRev). In every other case (someone else
+// changed something too, the request failed, the answer isn't shown) the page is left without
+// a revision and the next poll fetches everything, as before.
+function trackWrite(method, path) {
+  if (method === "GET" || !space?.data) return null;
+  const { eventId } = space;
+  const prefix = `/parties/${eventId}`;
+  if (path !== prefix && !path.startsWith(`${prefix}/`) && !path.startsWith(`${prefix}?`)) return null;
+  const before = space.data.rev;
+  return (res, answer) => {
+    if (space?.eventId !== eventId || !space.data) return;
+    const after = res?.ok ? res.headers.get("X-Event-Rev") : null;
+    const next = space.data.rev === before && revFollows(before, after) ? after : null;
+    space.data.rev = null;
+    if (res?.ok && answer && typeof answer === "object") answer.rev = next;
+  };
+}
+
+// The part of the event a write answered with (comments, items…) is now on screen.
+function keepRev(eventId, answer) {
+  if (answer?.rev && space?.eventId === eventId && space.data) space.data.rev = answer.rev;
+}
 
 function stopLiveUpdates() {
   clearInterval(liveTimer);
@@ -2188,18 +2520,34 @@ function startLiveUpdates() {
 
 const liveOnScreen = () => space && document.body.contains(space.list);
 
-async function liveTick() {
+async function liveTick(full) {
+  if (full === true) liveFullDue = true;
   if (!liveOnScreen() || document.hidden || liveBusy) return;
   liveBusy = true;
   const { eventId, token } = space;
   const changes = rsvp.changes;
+  const edits = itemEdits;
+  const rev = liveFullDue || Date.now() - liveFullAt >= LIVE_FULL_EVERY ? null : space.data.rev;
   try {
-    const data = await api(`/parties/${eventId}`, { token });
+    const data = await api(`/parties/${eventId}${rev ? `?rev=${encodeURIComponent(rev)}` : ""}`, { token });
+    if (!rev || !data.unchanged) {
+      liveFullAt = Date.now();
+      liveFullDue = false;
+    }
     if (!liveOnScreen() || space.eventId !== eventId) return;
     // My answer changed while this was loading: these data may not have it yet.
     if (rsvp.pending || changes !== rsvp.changes) return;
+    if (edits !== itemEdits) return; // same for the list of things to bring
+    if (data.unchanged) {
+      // Nothing new on the server. Still redraw from what we have: some of it follows the
+      // clock ("il y a 5 min", party over), and a block that was in use at the last update
+      // (see patchSpace) gets its turn now.
+      space.comments.refresh();
+      patchSpace(space.data);
+      return;
+    }
     if (data.preview) return renderEvent(eventId); // we were removed from the guest list
-    space.comments.update(data.comments || [], data.guests || []);
+    space.comments.update(data, data.guests || []);
     patchSpace(data);
   } catch (err) {
     // Event deleted by the host: say so. Otherwise (offline…) try again next tick.
@@ -2209,10 +2557,11 @@ async function liveTick() {
   }
 }
 
+// (Nothing is fetched while the tab is hidden: see the first line of liveTick.)
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) liveTick();
+  if (!document.hidden) liveTick(true);
 });
-window.addEventListener("online", () => liveTick());
+window.addEventListener("online", () => liveTick(true));
 
 // The HTML of each live block, with nested live blocks left out, plus the HTML of the
 // rest of the page ("frame"). Comparing these strings tells us exactly what changed.
@@ -2236,7 +2585,8 @@ function liveParts(html) {
 // Someone is in the middle of something here: don't pull the rug.
 function inUse(el) {
   const a = document.activeElement;
-  if (a && a !== document.body && el.contains(a) && a.matches("input, textarea, select, [contenteditable]")) return true;
+  // (Not the read-only share link: nothing is typed there, and it keeps the focus after "Copier".)
+  if (a && a !== document.body && el.contains(a) && a.matches("input:not([readonly]), textarea, select, [contenteditable]")) return true;
   // A request on its way (data-off: a button that is simply unavailable, like "-" at zero).
   if ([...el.querySelectorAll("button:not([data-off])")].some((b) => b.disabled)) return true;
   const search = el.querySelector("#song-search input");
@@ -2531,6 +2881,24 @@ async function uploadCommentPicture(eventId, token, file) {
   return `[img:${out.id}:${width}x${height}]`;
 }
 
+// ----- older comments -----
+// The event (and so the live poll, and the answer to a post, a reaction…) carries the latest 200
+// comments only: "the window". "Voir les commentaires plus anciens" fetches the pages before it
+// (GET …/comments?before=<seq>&limit=…) and what was loaded is kept here, outside setupComments,
+// so that a redraw of the whole page keeps it too.
+//   floor  seq of the oldest comment loaded: the loaded range is [floor, start of the window[
+//   list   the comments of that range, oldest first
+//   refs   comments those pages quote or pin without holding them (see commentRefs in src/index.ts)
+//   more   older comments exist before `floor`: the button stays
+// Never stale: nothing here is patched by hand. Each time the event changed (a poll that
+// brought new data, the answer to one of my own changes) the whole loaded range is fetched
+// again (refreshOlder: one request per 200 comments), so an old comment that was edited, reacted
+// to or deleted shows as it now is, and a deleted one can't come back. An idle poll
+// ({unchanged: true}) fetches nothing and keeps everything.
+const OLDER_PAGE = 50;
+let olderComments = null; // { eventId, floor, list, refs, more, stale }
+
+// `initial`, and what draw-related functions take: anything with { comments, commentsMore, commentRefs }.
 function setupComments(eventId, me, initial, token, guests) {
   const list = document.getElementById("comments");
   const pinnedBox = document.getElementById("pinned");
@@ -2540,7 +2908,29 @@ function setupComments(eventId, me, initial, token, guests) {
   let lastKey = null;
   // Everyone we can tag: guests, plus authors of comments (in case someone joined since).
   const people = new Map(guests.map((g) => [g.id, g.name]));
-  let currentComments = initial;
+  // The window: what the server last sent. currentComments: the loaded older ones, then the window.
+  let win = { comments: [], more: false, refs: [] };
+  let currentComments = [];
+  let lookup = new Map(); // id -> comment, with the ones that are only quoted or pinned
+  let loadingOlder = false;
+  if (olderComments?.eventId !== eventId) olderComments = null;
+  const setWindow = (payload) => {
+    const next = payload.comments || [];
+    const o = olderComments;
+    if (o && !next.length) olderComments = null; // no comment left at all
+    else if (o) {
+      // The window moved on (new comments): what it no longer holds joins the loaded range.
+      const last = o.list.at(-1)?.seq ?? 0;
+      o.list.push(...win.comments.filter((c) => c.seq > last && c.seq < next[0].seq));
+    }
+    win = { comments: next, more: !!payload.commentsMore, refs: payload.commentRefs || [] };
+  };
+  const merged = () => {
+    const o = olderComments;
+    if (!o || !win.comments.length) return win.comments;
+    return [...o.list.filter((c) => c.seq < win.comments[0].seq), ...win.comments];
+  };
+  const hasOlder = () => (olderComments ? olderComments.more : win.more);
 
   // ----- in-app notifications: who liked my comments or tagged me -----
   // Built from the comments we already poll. "Seen" is the newest server timestamp the
@@ -2561,7 +2951,7 @@ function setupComments(eventId, me, initial, token, guests) {
 
   function updateNotifications(comments) {
     const list = [];
-    const byId = new Map(comments.map((c) => [c.id, c]));
+    const byId = lookup;
     for (const c of comments) {
       const parsed = parseComment(c.body);
       if (c.guestId !== me.id && parsed.replyTo && byId.get(parsed.replyTo)?.guestId === me.id) {
@@ -2632,30 +3022,59 @@ function setupComments(eventId, me, initial, token, guests) {
     li.classList.add("flash");
   });
 
-  const draw = (comments) => {
+  const signature = (c) => c.id + c.name + c.editedAt + (c.pinned ? "📌" : "") + c.body.length + (c.likes || []).map((l) => l.guestId + l.emoji).join("+");
+  // The comments on screen right now, with where each one is: after a redraw the first of them
+  // that is still there is put back at the same place (scroll position kept when older
+  // comments are inserted above, or when one above is deleted).
+  const visibleComments = () => {
+    const box = list.getBoundingClientRect();
+    const top = Math.max(box.top, 0);
+    const bottom = Math.min(box.bottom, innerHeight);
+    const seen = [];
+    for (const li of list.querySelectorAll("li[id^='c-']")) {
+      const r = li.getBoundingClientRect();
+      if (r.top >= bottom) break;
+      if (r.bottom > top) seen.push({ id: li.id, top: r.top });
+    }
+    return seen;
+  };
+
+  const draw = () => {
+    const comments = merged();
     currentComments = comments;
+    const refs = [...win.refs, ...(olderComments?.refs || [])];
+    lookup = new Map([...refs, ...comments].map((c) => [c.id, c]));
+    // The page's copy of the event stays whole (the window, as the server sends it), for redraws that don't fetch anything.
+    if (space?.eventId === eventId && space.data) Object.assign(space.data, { comments: win.comments, commentsMore: win.more, commentRefs: win.refs });
     for (const c of comments) people.set(c.guestId, c.name);
     updateNotifications(comments);
-    const key = comments.map((c) => c.id + c.name + c.editedAt + (c.pinned ? "📌" : "") + c.body.length + (c.likes || []).map((l) => l.guestId + l.emoji).join("+")).join();
+    const older = hasOlder();
+    const key = `${older}${loadingOlder}|${comments.map(signature).join()}|${refs.map(signature).join()}`;
     if (key === lastKey) {
       // Same comments: just refresh the "x min ago" labels.
       for (const el of list.querySelectorAll("[data-at]")) el.textContent = formatAgo(el.dataset.at);
       return;
     }
+    const scrolls = list.scrollHeight > list.clientHeight + 1;
     const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const anchors = list.dataset.ready && !(scrolls && nearBottom) ? visibleComments() : [];
     lastKey = key;
     const names = [...people.values()];
-    const byId = new Map(comments.map((c) => [c.id, c]));
+    const byId = lookup;
     // The host's pinned message stays above the wall; tapping it jumps to it.
-    const pinned = comments.find((c) => c.pinned);
+    const pinned = win.comments.find((c) => c.pinned) || win.refs.find((c) => c.pinned) || comments.find((c) => c.pinned);
     pinnedBox.innerHTML = pinned
       ? `<button class="pinned" data-goto-comment="${esc(pinned.id)}">
            <span class="pinned-label">${icon("pinned")} ${t("Épinglé")} · ${esc(pinned.name)}</span>
            <span class="pinned-text">${esc(quoteText(pinned.body))}</span>
          </button>`
       : "";
+    const olderRow = older
+      ? `<li class="older"><button type="button" class="link small" data-older${loadingOlder ? " disabled" : ""}>${loadingOlder ? t("Chargement…") : t("Voir les commentaires plus anciens")}</button></li>`
+      : "";
     list.innerHTML = comments.length
-      ? comments
+      ? olderRow +
+        comments
           .map((c, i) => {
             const { text, gifs, pics, replyTo } = parseComment(c.body);
             const parent = replyTo ? byId.get(replyTo) : null;
@@ -2711,10 +3130,97 @@ function setupComments(eventId, me, initial, token, guests) {
           .join("")
       : `<li class="empty muted small">${t("Pas encore de commentaires. Lancez-vous !")}</li>`;
     if (nearBottom || !list.dataset.ready) list.scrollTop = list.scrollHeight;
+    for (const a of anchors) {
+      const li = document.getElementById(a.id);
+      if (!li) continue;
+      const moved = li.getBoundingClientRect().top - a.top;
+      if (Math.abs(moved) >= 1) {
+        if (list.scrollHeight > list.clientHeight + 1) list.scrollTop += moved;
+        else window.scrollBy(0, moved); // a wall that doesn't scroll by itself
+      }
+      break;
+    }
     list.dataset.ready = "1";
   };
-  draw(initial);
+  setWindow(initial);
+  draw();
   initialNotifs = false;
+
+  // ----- older comments: one page more, and keeping the loaded range fresh (see olderComments) -----
+  const alive = () => space?.eventId === eventId && document.body.contains(list);
+  const commentsPage = (before, limit) => api(`/parties/${eventId}/comments?before=${before}&limit=${limit}`, { token });
+  // One at a time: a page being loaded and a refresh never cross.
+  let olderQueue = Promise.resolve();
+  const queued = (fn) => (olderQueue = olderQueue.then(fn, fn));
+
+  // Loads the page before the oldest comment shown; with `until`, as many pages as it takes
+  // to reach the comment of that seq (tapping a quote of, or the pinned banner for, an old message).
+  const loadOlder = (until = null) =>
+    queued(async () => {
+      loadingOlder = true;
+      draw();
+      try {
+        for (let pages = 0; pages < 25 && hasOlder(); pages++) {
+          const o = olderComments;
+          const before = merged()[0]?.seq;
+          if (!before) break;
+          const page = await commentsPage(before, until == null ? OLDER_PAGE : 200);
+          if (!alive()) return;
+          const got = page.comments || [];
+          olderComments = {
+            eventId,
+            floor: got[0]?.seq ?? o?.floor ?? before,
+            list: [...got, ...(o?.list || [])],
+            refs: [...(page.commentRefs || []), ...(o?.refs || [])],
+            more: !!page.commentsMore,
+            stale: !!o?.stale,
+          };
+          if (until == null || olderComments.floor <= until) break;
+        }
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        loadingOlder = false;
+        if (alive()) draw();
+      }
+    });
+
+  // Fetches the loaded range again, newest page first, down to `floor`.
+  let refreshPending = false;
+  const refreshOlder = () => {
+    if (!olderComments || refreshPending) return;
+    refreshPending = true;
+    queued(async () => {
+      refreshPending = false;
+      const o = olderComments;
+      const first = win.comments[0]?.seq;
+      if (!o || !first || !alive()) return;
+      try {
+        let cursor = first;
+        let fresh = [];
+        const refs = [];
+        let more = false;
+        while (cursor > o.floor) {
+          const page = await commentsPage(cursor, 200);
+          if (!alive()) return;
+          const got = page.comments || [];
+          fresh = [...got.filter((c) => c.seq >= o.floor), ...fresh];
+          refs.push(...(page.commentRefs || []));
+          more = !!page.commentsMore || got.some((c) => c.seq < o.floor);
+          if (!got.length || !page.commentsMore) break;
+          cursor = got[0].seq;
+        }
+        // The window moved while this was loading: the refresh that change asked for does it.
+        if (olderComments !== o || win.comments[0]?.seq !== first) return;
+        olderComments = { eventId, floor: o.floor, list: fresh, refs, more, stale: false };
+        draw();
+      } catch {
+        o.stale = true; // offline…: tried again at the next poll
+      }
+    });
+  };
+  // A page that was redrawn as a whole (renderSpace) starts from what was loaded before.
+  refreshOlder();
 
   // GIFs load after the list is drawn: keep the newest comment in view if we were at the bottom.
   let stickToBottom = true;
@@ -2800,13 +3306,25 @@ function setupComments(eventId, me, initial, token, guests) {
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     form.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
+  // What one of my own changes answered with: shown, and as fresh as the server (see trackWrite).
+  // `removedId`: the comment I just deleted, taken out of the loaded older ones at once.
+  const drawAnswer = (answer, removedId) => {
+    if (removedId && olderComments) olderComments.list = olderComments.list.filter((c) => c.id !== removedId);
+    setWindow(answer);
+    draw();
+    keepRev(eventId, answer);
+    refreshOlder();
+  };
   const react = async (commentId, emoji) => {
     // Tapping your own reaction again removes it; any other emoji replaces it.
     const mine = findComment(commentId)?.likes?.find((l) => l.guestId === me.id)?.emoji;
     const body = mine === emoji ? { liked: false } : { liked: true, emoji };
-    draw((await api(`/parties/${eventId}/comments/${commentId}/like`, { method: "PUT", body, token })).comments);
+    drawAnswer(await api(`/parties/${eventId}/comments/${commentId}/like`, { method: "PUT", body, token }));
   };
-  const flashComment = (id) => {
+  const flashComment = async (id) => {
+    // A quoted or pinned message that is older than what is loaded: load up to it first.
+    const known = lookup.get(id);
+    if (!document.getElementById(`c-${id}`) && known?.seq && hasOlder()) await loadOlder(known.seq);
     const target = document.getElementById(`c-${id}`);
     if (!target) return;
     target.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -2893,7 +3411,7 @@ function setupComments(eventId, me, initial, token, guests) {
     if (act === "pin") {
       return withBusy(btn, async () => {
         const pinned = !c.pinned;
-        draw((await api(`/parties/${eventId}/comments/${id}/pin`, { method: "PUT", body: { pinned }, token })).comments);
+        drawAnswer(await api(`/parties/${eventId}/comments/${id}/pin`, { method: "PUT", body: { pinned }, token }));
         toast(pinned ? t("Message épinglé en haut des commentaires") : t("Message désépinglé"));
       });
     }
@@ -2901,7 +3419,7 @@ function setupComments(eventId, me, initial, token, guests) {
       if (!confirm(t("Supprimer ce message ?"))) return;
       sheet.close();
       return withBusy(btn, async () => {
-        draw((await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token })).comments);
+        drawAnswer(await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token }), id);
         toast(t("Message supprimé"));
       });
     }
@@ -2919,6 +3437,7 @@ function setupComments(eventId, me, initial, token, guests) {
       ev.preventDefault();
       return;
     }
+    if (ev.target.closest("[data-older]")) return loadOlder();
     const quoteBtn = ev.target.closest("[data-goto-comment]");
     if (quoteBtn) return flashComment(quoteBtn.dataset.gotoComment);
     const menuBtn = ev.target.closest("[data-menu]");
@@ -3118,7 +3637,7 @@ function setupComments(eventId, me, initial, token, guests) {
       for (const pic of pending) lines.push(await uploadCommentPicture(eventId, token, pic.file));
       body = [body, ...lines].filter(Boolean).join("\n");
     }
-    let comments;
+    let answer;
     const original = editing && currentComments.find((c) => c.id === editing);
     if (original) {
       // Keep what the text box doesn't show: the quoted message, GIFs and pictures.
@@ -3131,12 +3650,12 @@ function setupComments(eventId, me, initial, token, guests) {
       ]
         .filter(Boolean)
         .join("\n");
-      ({ comments } = await api(`/parties/${eventId}/comments/${original.id}`, { method: "PATCH", body: { body }, token }));
+      answer = await api(`/parties/${eventId}/comments/${original.id}`, { method: "PATCH", body: { body }, token });
       setEdit(null);
     } else {
       if (editing) setEdit(null); // the comment was deleted meanwhile: post it as new
       if (replyTo) body = `[reply:${replyTo}]\n${body}`;
-      ({ comments } = await api(`/parties/${eventId}/comments`, { method: "POST", body: { body }, token }));
+      answer = await api(`/parties/${eventId}/comments`, { method: "POST", body: { body }, token });
     }
     textarea.value = "";
     setReply(null);
@@ -3145,7 +3664,7 @@ function setupComments(eventId, me, initial, token, guests) {
     if (gifPanel) toggle(gifBtn, gifPanel, false);
     lastKey = null;
     list.dataset.ready = "";
-    draw(comments);
+    drawAnswer(answer);
   };
 
   if (gifPanel) {
@@ -3261,9 +3780,16 @@ function setupComments(eventId, me, initial, token, guests) {
 
   // Used by the live updates (see liveTick) and to keep a draft across redraws.
   return {
-    update(comments, guests) {
+    update(payload, guests) {
       for (const g of guests) people.set(g.id, g.name);
-      draw(comments);
+      setWindow(payload);
+      draw();
+      refreshOlder();
+    },
+    // Same comments, drawn again: the "x min ago" labels move on.
+    refresh() {
+      draw();
+      if (olderComments?.stale) refreshOlder();
     },
     replyTo: () => replyTo,
     editing: () => editing,
@@ -3337,6 +3863,171 @@ function renderMessage(text) {
   app.innerHTML = `<nav class="topbar lang-only">${langSwitch()}</nav><section class="card center stack"><div class="hero-icon">${icon("search")}</div><p>${esc(text)}</p><a class="btn primary" href="/">${t("Créer un événement")}</a></section>`;
 }
 
+// ---------- privacy note ("/confidentialite") ----------
+// The small link at the bottom of the home page, the join screen and "Mes événements"
+// (the event page has it next to "Mon lien personnel").
+function siteFooter() {
+  return `<p class="center small site-footer"><a href="/confidentialite">${t("Confidentialité")}</a></p>`;
+}
+
+// What the site is set to do with old events and whether it has a contact address: GET /api/config.
+// Asked once per page load; null when the server can't be reached.
+let siteConfig;
+function loadSiteConfig() {
+  siteConfig ??= api("/config").catch(() => {
+    siteConfig = undefined; // try again at the next visit of the page
+    return null;
+  });
+  return siteConfig;
+}
+
+// EVERY sentence of this page is a factual claim about what the code does. Each one has a
+// "CLAIM" comment right above it saying where it was checked: when that code changes, change the
+// sentence (and its English and Turkish in i18n.js). One t() per paragraph, so the translation
+// check sees each of them.
+function renderPrivacy() {
+  setBackground(null, 0);
+  applyColor("");
+  document.title = `${t("Confidentialité")} · Party Invite`;
+  const p = (text) => `<p>${text}</p>`;
+  const section = (title, paragraphs) => `<section class="card stack privacy-section"><h2>${title}</h2>${paragraphs.join("")}</section>`;
+
+  app.innerHTML = `
+    <nav class="topbar">${history.state?.inApp ? `<button type="button" class="link" id="privacy-back">← ${t("Retour")}</button>` : `<a href="/">← ${t("Accueil")}</a>`}${langSwitch()}</nav>
+    <header class="hero"><div class="hero-icon">${icon("lock")}</div><h1>${t("Confidentialité")}</h1>
+      ${
+        // CLAIM intro: no sign-up anywhere (joining = POST /api/parties/:id/join with {name} only; creating = POST /api/parties
+        // with hostName); no ad or tracker script (public/index.html loads only /app.js; script-src in public/_headers).
+        `<p class="muted">${t("Party Invite sert à organiser une soirée entre proches. Pas de compte, pas d'e-mail, pas de mot de passe, pas de publicité. Voici ce que le site garde, et pourquoi.")}</p>`
+      }
+    </header>
+
+    ${section(t("Ce que le site enregistre"), [
+      // CLAIM stored-guest: tables guests (name, rsvp, plus_ones: migrations 0001, 0011), routes PUT …/rsvp and …/plus-ones in src/index.ts.
+      p(t("Le prénom que vous tapez, votre réponse (oui, peut-être, non) et, si vous l'indiquez, les personnes qui viennent avec vous.")),
+      // CLAIM stored-posts: tables comments, comment_likes, photos, checklist_items, song_adds; files in the R2 bucket PHOTOS
+      // (album photos "<event>/<id>", comment pictures "<event>/c/<id>").
+      p(t("Ce que vous publiez : commentaires, réactions, images et photos, ce que vous ajoutez à la liste « Qui apporte quoi ? » et les chansons que vous ajoutez à la playlist.")),
+      // CLAIM stored-host: table events (title, date, time, address, description, theme, playlist_url, playlist_note, color),
+      // event_backgrounds; spotify_links (account_name, tokens sealed with AES-GCM: seal() in src/index.ts).
+      p(t("Si vous organisez : les informations de l'événement (titre, date, heure, adresse, détails, thème, couleurs, image de fond, lien de playlist). Si vous connectez Spotify : le nom de votre compte et l'autorisation d'ajouter des chansons à votre playlist, gardée chiffrée.")),
+      // CLAIM purpose: nothing in src/index.ts sends this data anywhere but to the event's guests (fullEvent) and to the
+      // services listed below.
+      p(t("Tout cela sert uniquement à afficher l'événement à ses invités.")),
+    ])}
+
+    ${section(t("Ce qui reste dans votre navigateur"), [
+      // CLAIM browser-key: token = randomId(24) in insertGuest (src/index.ts); kept in localStorage "party-invite:v1" with
+      // guestId, name, title, date, time, isHost, notifSeen and lastName (setIdentity in this file); language in
+      // "party-invite:lang". These are the only two localStorage keys; no sessionStorage, no IndexedDB.
+      p(t("Quand vous créez ou rejoignez un événement, le site tire une clé secrète au hasard et la range dans ce navigateur (stockage local), avec votre prénom, la liste de vos événements et la langue choisie. C'est cette clé qui vous reconnaît.")),
+      // CLAIM browser-loss: the server keeps only the hash of the token, so it can't give it back; personalUrl() builds
+      // "/e/<id>#k=<token>", openPersonalLink() restores the identity from it.
+      p(t("Si vous effacez les données du navigateur ou changez de téléphone, la clé est perdue. Seul votre lien personnel (« Mon lien personnel », en bas de l'événement) permet de retrouver votre place. Gardez-le pour vous : quiconque l'a peut agir à votre place.")),
+      // CLAIM cookie: the only setCookie in src/index.ts is STATE_COOKIE "spotify_state" (POST …/spotify/connect, host only):
+      // httpOnly, maxAge 900 s, path /api/spotify. Nothing in public/ writes document.cookie.
+      p(t("Le site ne dépose qu'un seul cookie : il dure 15 minutes et ne concerne que l'organisateur, au moment où il connecte Spotify. Aucun cookie de suivi.")),
+    ])}
+
+    ${section(t("Qui voit quoi"), [
+      // CLAIM see-link: the `preview` of GET /api/parties/:id without a token (title, date, time, theme, background_version,
+      // color, hostName, going) and GET …/background; the same fields in the link-preview tags (eventTags).
+      p(t("Toute personne qui a le lien de l'événement voit son titre, sa date et son heure, son thème, ses couleurs et son image de fond, le prénom de l'organisateur et le nombre de personnes qui viennent.")),
+      // CLAIM see-inside: fullEvent() in src/index.ts is only returned to a valid guest token (currentGuest).
+      p(t("Une fois entrés avec leur prénom, les invités voient le reste : adresse, détails, invités et réponses, commentaires, photos, listes et chansons.")),
+      // CLAIM see-hosts: DELETE …/guests/:guestId (host), DELETE …/comments/:commentId (author or host),
+      // DELETE …/photos/:photoId (author or host).
+      p(t("Les organisateurs peuvent retirer un invité et supprimer un commentaire ou une photo.")),
+      // CLAIM see-images: GET …/photos/:photoId, GET …/comment-images/:imageId and GET …/background take no token;
+      // event, photo and picture ids are random (randomId).
+      p(t("Les images s'ouvrent par une adresse impossible à deviner, sans autre vérification : une personne à qui l'on transmet cette adresse peut voir l'image.")),
+    ])}
+
+    ${section(t("Les autres services"), [
+      // CLAIM cloudflare: wrangler.jsonc (Worker, D1 database, R2 bucket, "observability": enabled = request logs kept by
+      // Cloudflare). NOT IN THE CODE: how long Cloudflare keeps its logs.
+      p(t("Cloudflare héberge le site, sa base de données et ses fichiers. Comme tout hébergeur, il reçoit votre adresse IP pour vous répondre et tient des journaux techniques.")),
+      // CLAIM analytics: public/_headers ALLOWS Cloudflare Web Analytics (static.cloudflareinsights.com) but nothing in
+      // public/ loads it: whether it runs is a setting of the Cloudflare dashboard. Hence "quand elle est activée".
+      p(t("La mesure d'audience de Cloudflare, quand elle est activée, compte les visites sans cookie.")),
+      // CLAIM fonts: public/index.html (<link> to fonts.googleapis.com) and loadFonts() in this file; font-src fonts.gstatic.com.
+      p(t("Les polices d'écriture sont chargées depuis Google Fonts : Google reçoit donc votre adresse IP à l'ouverture du site.")),
+      // CLAIM spotify: the <iframe> to open.spotify.com/embed in the music card (only when the event has a playlist link);
+      // GET …/spotify/search calls Spotify from the Worker with the host's token and only q/type/limit/market;
+      // POST …/spotify/songs adds the track to the host's playlist; covers are <img> from Spotify (song_adds.image).
+      // NOT IN THE CODE: what Spotify does inside its player ("peut").
+      p(t("Spotify, seulement si l'organisateur ajoute une playlist : le lecteur et les pochettes viennent de Spotify, qui peut déposer ses propres cookies dans son lecteur. Vos recherches de chansons passent par notre serveur : Spotify reçoit le texte cherché, pas votre nom.")),
+      // CLAIM giphy: GET …/gifs in src/index.ts sends GIPHY only api_key, limit, rating, lang and q, from the Worker;
+      // the pictures are <img> from GIPHY (gifUrl() → media.giphy.com, and the `preview` URLs of the search results).
+      p(t("GIPHY, pour les GIF : votre recherche passe par notre serveur, GIPHY reçoit le texte cherché, pas votre nom ni votre adresse IP. Les GIF affichés, eux, sont chargés directement depuis GIPHY, qui voit alors votre adresse IP.")),
+      // CLAIM links: plain links, opened only on tap: wa.me (share card), googleCalendarUrl(), mapsUrl() ("Itinéraire").
+      p(t("Les boutons WhatsApp, Google Agenda et Itinéraire (Google Maps) n'ouvrent ces services que lorsque vous les touchez.")),
+    ])}
+
+    ${section(t("Comment c'est protégé"), [
+      // CLAIM hash: insertGuest stores sha256(token) in guests.token_hash; tokenHash() hashes what the browser sends.
+      p(t("Le serveur ne garde qu'une empreinte de votre clé (un hachage), pas la clé elle-même.")),
+      // CLAIM ip: the only use of the IP is clientIp() → throttle(): key = sha256(ip) cut to 32 characters, in rate_limits;
+      // rows older than two hours are deleted by the nightly housekeeping() (src/index.ts, cron in wrangler.jsonc).
+      p(t("Le site n'enregistre pas votre adresse IP. Pour freiner les abus, il compte les demandes trop rapprochées à partir d'une empreinte de cette adresse ; ces compteurs sont effacés au plus tard le lendemain.")),
+      // CLAIM exif: shrinkPhoto()/encodeJpeg() redraw each photo on a canvas and send the JPEG (album and comments);
+      // GIF files are sent as they are.
+      p(t("Les photos sont réduites dans votre navigateur avant l'envoi, ce qui retire leurs informations cachées (lieu, appareil). Les GIF sont envoyés tels quels.")),
+    ])}
+
+    ${section(t("Combien de temps"), [
+      // CLAIM retention: filled in below from GET /api/config (retentionDays, retentionGraceDays), i.e. from the same
+      // retentionSetting() the nightly housekeeping uses. See retentionText().
+      `<p id="privacy-retention" aria-live="polite">…</p>`,
+      // CLAIM backups: NOT IN THE CODE. D1 keeps point-in-time backups ("Time Travel") for up to 30 days.
+      p(t("Après une suppression, des sauvegardes techniques de la base chez Cloudflare peuvent encore contenir les données pendant 30 jours au plus.")),
+    ])}
+
+    ${section(t("Faire supprimer vos données"), [
+      // CLAIM delete-own: DELETE …/comments/:commentId and DELETE …/photos/:photoId accept the author.
+      p(t("Vous pouvez supprimer vous-même vos commentaires et vos photos.")),
+      // CLAIM delete-guest: DELETE …/guests/:guestId in src/index.ts: the guests row and, by cascade, comments, reactions,
+      // song_adds and photos rows; album files and comment pictures are deleted from R2; checklist_items keep the text
+      // (added_by/claimed_by SET NULL); the token hash goes to removed_guests until the event is deleted.
+      p(t("L'organisateur peut vous retirer de l'événement : votre prénom, votre réponse, vos commentaires, réactions et photos sont effacés. Les chansons ajoutées restent dans sa playlist Spotify, et ce que vous aviez mis dans la liste « Qui apporte quoi ? » reste, sans votre prénom. L'empreinte de votre clé est gardée jusqu'à la suppression de l'événement, pour que ce navigateur ne puisse pas revenir.")),
+      // CLAIM delete-event: DELETE /api/parties/:id (creator only) → deleteEvent(): every R2 file under "<event>/", then
+      // the events row and every row that references it (ON DELETE CASCADE). The Spotify playlist is not touched.
+      p(t("Le créateur de l'événement peut le supprimer : tout est effacé, pour tout le monde. Seule la playlist reste sur Spotify.")),
+      // CLAIM ask: there is no "delete me" button for a guest (no such route).
+      p(t("Pour faire retirer vos données, demandez à l'organisateur de votre événement.")),
+      // CLAIM contact: shown only when the optional CONTACT_EMAIL variable is set (GET /api/config → contactEmail).
+      `<p id="privacy-contact" hidden></p>`,
+    ])}
+  `;
+
+  document.getElementById("privacy-back")?.addEventListener("click", () => history.back());
+  loadSiteConfig().then((config) => {
+    const retention = document.getElementById("privacy-retention");
+    if (!retention) return; // the page was left meanwhile
+    retention.textContent = retentionText(config);
+    const contact = document.getElementById("privacy-contact");
+    if (config?.contactEmail) {
+      contact.innerHTML = t("Vous pouvez aussi écrire au responsable du site : {email}", { email: `<a href="mailto:${esc(config.contactEmail)}">${esc(config.contactEmail)}</a>` });
+      contact.hidden = false;
+    }
+  });
+}
+
+// The sentence about how long events are kept, from the site's actual setting.
+function retentionText(config) {
+  // CLAIM retention-unknown: the setting could not be read: say so rather than guess.
+  if (!config || !Number.isInteger(config.retentionDays)) return t("La durée de conservation n'a pas pu être chargée. Réessayez plus tard.");
+  // CLAIM retention-on: housekeeping() → deleteOldEvents() in src/index.ts, rule eventIsDue() in src/housekeeping.ts.
+  if (config.retentionDays > 0) {
+    return t("Un événement et tout son contenu sont supprimés automatiquement une fois passés {n} jours après sa date (mais jamais moins de {grace} jours après sa création ou sa dernière modification par un organisateur). Son créateur peut le supprimer avant.", {
+      n: config.retentionDays,
+      grace: config.retentionGraceDays,
+    });
+  }
+  // CLAIM retention-off: RETENTION_DAYS unset → housekeeping() deletes no event.
+  return t("Un événement et tout son contenu restent en ligne jusqu'à ce que son créateur le supprime : il n'y a pas de suppression automatique pour l'instant.");
+}
+
 // ---------- router ----------
 
 function route() {
@@ -3348,6 +4039,7 @@ function route() {
     spotifyRedirectNotice();
     renderEvent(match[1], linkToken);
   } else if (/^\/mes-evenements\/?$/.test(location.pathname)) renderMine();
+  else if (/^\/confidentialite\/?$/.test(location.pathname)) renderPrivacy();
   else renderHome();
 }
 

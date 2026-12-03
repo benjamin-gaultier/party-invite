@@ -1,5 +1,7 @@
 import { Hono, type Context } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
+import { buildIcs, icsFileName } from "./ics";
+import { RETENTION_BATCH, RETENTION_GRACE_DAYS, RETENTION_PREVIEW_DAYS, commentImageIds, daysBefore, eventIsDue, orphanCommentImages, retentionSetting } from "./housekeeping";
 
 type Env = {
   DB: D1Database;
@@ -16,6 +18,11 @@ type Env = {
   GIPHY_API_URL?: string;
   // R2 bucket for the photo album. Without it (or before migration 0009) the album is off.
   PHOTOS?: R2Bucket;
+  // Automatic deletion of old events, in days after the event's date. Unset, empty, 0 or anything
+  // retentionSetting (src/housekeeping.ts) refuses = OFF. See `housekeeping` below.
+  RETENTION_DAYS?: string | number;
+  // Optional contact address shown on the privacy page. Nothing is shown without it.
+  CONTACT_EMAIL?: string;
 };
 type App = { Bindings: Env };
 
@@ -42,11 +49,11 @@ type GuestRow = {
   plus_ones?: string; // JSON array of names; missing before migration 0011
 };
 type Rsvp = "going" | "maybe" | "not_going";
-type CommentRow = { id: string; guest_id: string; name: string; body: string; created_at: string; edited_at?: string };
+type CommentRow = { id: string; guest_id: string; name: string; body: string; created_at: string; edited_at?: string; seq: number };
 
 const GUESTS_PER_EVENT = 500;
 const RSVPS: Rsvp[] = ["going", "maybe", "not_going"];
-const LIMITS = { title: 120, description: 2000, address: 300, name: 40, theme: 200, url: 500, note: 300, comment: 1000 };
+const LIMITS = { title: 120, description: 2000, address: 300, name: 40, theme: 200, url: 500, note: 300, comment: 1000, item: 80 };
 const EVENT_COLS = "id, title, description, date, time, address, theme, playlist_url, playlist_note";
 
 const app = new Hono<App>().basePath("/api");
@@ -98,6 +105,7 @@ const LABELS: Record<string, [string, string, string]> = {
   playlist_url: ["Lien de la playlist", "Playlist link", "Çalma listesi bağlantısı"],
   playlist_note: ["Message de la playlist", "Playlist message", "Çalma listesi mesajı"],
   body: ["Commentaire", "Comment", "Yorum"],
+  text: ["Chose à apporter", "Thing to bring", "Getirilecek şey"],
 };
 const label = (field: string) => `Le champ « ${LABELS[field]?.[0] ?? field} »`;
 const labelEn = (field: string) => `“${LABELS[field]?.[1] ?? field}”`;
@@ -149,6 +157,8 @@ const RATES = {
   join: [30, 60], // joining, per IP
   search: [20, 60], // GIF and Spotify searches, per guest
   upload: [20, 60], // pictures in comments, per guest
+  calendar: [20, 60], // "add to calendar" files, per guest
+  item: [30, 60], // things added to the "who brings what" list, per guest
   giphy: [80, 3600], // calls to GIPHY for the whole site (its free key allows about 100 an hour)
 } as const;
 
@@ -271,7 +281,7 @@ async function insertGuest(db: D1Database, eventId: string, name: string, isHost
 type Like = { guestId: string; name: string; at: string; emoji: string };
 
 function publicComment(c: CommentRow, likes: Like[] = [], pinned = false) {
-  return { id: c.id, guestId: c.guest_id, name: c.name, body: c.body, createdAt: c.created_at, editedAt: c.edited_at || "", pinned, likes };
+  return { id: c.id, seq: c.seq, guestId: c.guest_id, name: c.name, body: c.body, createdAt: c.created_at, editedAt: c.edited_at || "", pinned, likes };
 }
 
 // Who liked which comment of an event, oldest first. Returns nothing if the
@@ -300,31 +310,50 @@ async function listLikes(db: D1Database, eventId: string): Promise<Map<string, L
   return byComment;
 }
 
-// Latest comments, oldest first. Names come from the guests table so renames show up.
-async function listComments(db: D1Database, eventId: string) {
+// A page of comments, oldest first: the latest COMMENTS_PAGE by default, or the `limit` ones
+// right before the cursor `before`. Names come from the guests table so renames show up.
+// The order and the cursor are the comment's rowid, sent as `seq`: it only goes up, and a
+// deleted comment leaves its place empty, so a cursor stays good whatever is deleted meanwhile.
+// A reply ("[reply:ID]" first line) is a comment like any other: it counts in the page.
+//   comments      the page
+//   commentsMore  true when older comments exist before this page (one row more is read to know)
+//   commentRefs   comments this page points to that are not in it: the pinned one, and the
+//                 messages its replies quote. Same shape; the app shows them as the pinned
+//                 banner and as quotes, not in the list.
+const COMMENTS_PAGE = 200;
+const replyTarget = (body: string) => /^\[reply:([A-Za-z0-9_-]{1,40})\][ \t\r]*(\n|$)/.exec(body)?.[1] || "";
+
+async function listComments(db: D1Database, eventId: string, before: number | null = null, limit = COMMENTS_PAGE) {
   // edited_at and pinned_comment_id come with migration 0010; work without them too.
-  const query = (cols: string) =>
+  const select = (cols: string) =>
+    `SELECT c.id, c.guest_id, g.name, c.body, c.created_at${cols}, c.rowid AS seq
+     FROM comments c JOIN guests g ON g.id = c.guest_id WHERE c.event_id = ?1`;
+  const page = (cols: string) =>
     db
-      .prepare(
-        `SELECT * FROM (
-           SELECT c.id, c.guest_id, g.name, c.body, c.created_at${cols}, c.rowid AS seq
-           FROM comments c JOIN guests g ON g.id = c.guest_id
-           WHERE c.event_id = ? ORDER BY c.rowid DESC LIMIT 200
-         ) ORDER BY seq`,
-      )
-      .bind(eventId)
+      .prepare(`${select(cols)} AND (?2 IS NULL OR c.rowid < ?2) ORDER BY c.rowid DESC LIMIT ?3`)
+      .bind(eventId, before, limit + 1)
       .all<CommentRow>();
-  let results: CommentRow[];
+  let edited = ", c.edited_at";
+  let rows: CommentRow[];
   let pinnedId = "";
   try {
-    results = (await query(", c.edited_at")).results;
+    rows = (await page(edited)).results;
     pinnedId = (await db.prepare("SELECT pinned_comment_id FROM events WHERE id = ?").bind(eventId).first<{ pinned_comment_id: string }>())?.pinned_comment_id || "";
   } catch (err) {
     if (!/no such column/.test(String(err))) throw err;
-    results = (await query("")).results;
+    edited = "";
+    rows = (await page(edited)).results;
   }
+  const commentsMore = rows.length > limit;
+  const results = rows.slice(0, limit).reverse();
+  const inPage = new Set(results.map((c) => c.id));
+  const wanted = [...new Set([pinnedId, ...results.map((c) => replyTarget(c.body))])].filter((id) => id && !inPage.has(id));
+  const refs = wanted.length
+    ? (await db.prepare(`${select(edited)} AND c.id IN (SELECT value FROM json_each(?2)) ORDER BY c.rowid`).bind(eventId, JSON.stringify(wanted)).all<CommentRow>()).results
+    : [];
   const likes = await listLikes(db, eventId);
-  return results.map((c) => publicComment(c, likes.get(c.id), c.id === pinnedId));
+  const pub = (c: CommentRow) => publicComment(c, likes.get(c.id), c.id === pinnedId);
+  return { comments: results.map(pub), commentsMore, commentRefs: refs.map(pub) };
 }
 
 function publicGuest(g: GuestRow, owner: string | null = null) {
@@ -375,6 +404,36 @@ async function plusOnesMax(db: D1Database, eventId: string): Promise<number | nu
   }
 }
 
+// ---------- closing the event to new guests ----------
+// Host setting events.join_locked (migration 0013): 1 = the shared link lets nobody new in.
+// The column may not be there yet: reads then say "not locked", and the first write adds it.
+const JOIN_LOCKED_DDL = "ALTER TABLE events ADD COLUMN join_locked INTEGER NOT NULL DEFAULT 0";
+
+async function joinLocked(db: D1Database, eventId: string): Promise<boolean> {
+  try {
+    return (await db.prepare("SELECT join_locked FROM events WHERE id = ?").bind(eventId).first<{ join_locked: number }>())?.join_locked === 1;
+  } catch (err) {
+    if (noColumn(err)) return false;
+    throw err;
+  }
+}
+
+async function setJoinLocked(db: D1Database, eventId: string, locked: boolean) {
+  const save = () => db.prepare("UPDATE events SET join_locked = ?, updated_at = datetime('now') WHERE id = ?").bind(locked ? 1 : 0, eventId).run();
+  try {
+    await save();
+  } catch (err) {
+    if (!noColumn(err)) throw err;
+    try {
+      await db.prepare(JOIN_LOCKED_DDL).run();
+    } catch (ddlErr) {
+      // Another request added it in the meantime: fine.
+      if (!String(ddlErr).includes("duplicate column name")) throw ddlErr;
+    }
+    await save();
+  }
+}
+
 async function eventGuests(db: D1Database, eventId: string): Promise<GuestRow[]> {
   const sql = (cols: string) =>
     db.prepare(`SELECT ${cols} FROM guests WHERE event_id = ? ORDER BY is_host DESC, created_at`).bind(eventId).all<GuestRow>();
@@ -383,6 +442,110 @@ async function eventGuests(db: D1Database, eventId: string): Promise<GuestRow[]>
   } catch (err) {
     if (noColumn(err)) return (await sql("id, event_id, name, is_host, rsvp, created_at")).results;
     throw err;
+  }
+}
+
+// ---------- event revision: cheap live updates ----------
+// The page polls GET /parties/:id every few seconds. Each event has a revision number that goes
+// up after every write (see the middleware below); the full payload carries it as `rev`, the poll
+// sends it back (`?rev=`), and while it still matches the answer is a tiny {unchanged: true}
+// instead of the whole event. Table event_revs (migration 0015); the Worker creates it itself
+// when the migration isn't applied. No table, no row or any doubt always means "send everything".
+const EVENT_REVS_DDL =
+  "CREATE TABLE IF NOT EXISTS event_revs (event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, rev INTEGER NOT NULL)";
+
+// What the app sends back: the revision, plus what changes the payload without any write:
+// the day in Paris (the photo album opens "on the day of the party") and which optional
+// features this deployment has (GIFs, pictures, Spotify).
+function revToken(env: Env, rev: number): string {
+  const flags = `${env.GIPHY_API_KEY ? 1 : 0}${env.PHOTOS ? 1 : 0}${spotifyEnabled(env) ? 1 : 0}`;
+  return `${rev}.${todayInParis().replace(/-/g, "")}.${flags}`;
+}
+
+// Creates the event's revision row when it has none (`bump` false), or moves it on by one
+// (`bump` true). A new row starts at a random number, so a table that was lost and made again
+// can't land on a revision a browser still holds. One statement; nothing is written for an
+// event that doesn't exist. Never throws: null means "no revision", and the app then keeps
+// fetching the whole event.
+async function touchRev(env: Env, eventId: string, bump: boolean): Promise<string | null> {
+  const db = env.DB;
+  const seed = (crypto.getRandomValues(new Uint32Array(1))[0] >>> 2) + 1;
+  const run = () =>
+    db
+      .prepare(
+        `INSERT INTO event_revs (event_id, rev) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM events WHERE id = ?1)
+         ON CONFLICT (event_id) DO UPDATE SET rev = rev + ?3 RETURNING rev`,
+      )
+      .bind(eventId, seed, bump ? 1 : 0)
+      .first<{ rev: number }>();
+  try {
+    let row: { rev: number } | null;
+    try {
+      row = await run();
+    } catch (err) {
+      if (!String(err).includes("no such table")) throw err;
+      await db.prepare(EVENT_REVS_DDL).run();
+      row = await run();
+    }
+    return row ? revToken(env, row.rev) : null;
+  } catch (err) {
+    console.error("event revision", err);
+    return null;
+  }
+}
+
+// The revision to send with a full payload. Must be read BEFORE the event's data: a write
+// that lands in between then gives "data newer than its revision", which only costs one more
+// full fetch; the other order could leave a browser with old data and the new revision.
+async function currentRev(env: Env, eventId: string): Promise<string | null> {
+  try {
+    const row = await env.DB.prepare("SELECT rev FROM event_revs WHERE event_id = ?").bind(eventId).first<{ rev: number }>();
+    if (row) return revToken(env, row.rev);
+  } catch (err) {
+    if (!String(err).includes("no such table")) {
+      console.error("event revision", err);
+      return null;
+    }
+  }
+  return touchRev(env, eventId, false);
+}
+
+// The cheap poll: true only when this token still opens the event (as a guest, or through an
+// alias of a merged duplicate) AND the event is still at the revision the app holds. One read.
+// Anything else (removed guest, unknown token, deleted event, another revision, a table that
+// isn't there, a database error) is false: the caller then answers exactly as without `rev`.
+async function pollUnchanged(c: Context<App>, eventId: string, known: string): Promise<boolean> {
+  const hash = await tokenHash(c);
+  if (!hash || known.length > 60) return false;
+  try {
+    const row = await c.env.DB.prepare(
+      `SELECT (SELECT rev FROM event_revs WHERE event_id = ?1) AS rev,
+              (SELECT 1 FROM guests WHERE token_hash = ?2 AND event_id = ?1) AS guest,
+              (SELECT 1 FROM guest_aliases a JOIN guests g ON g.id = a.guest_id WHERE a.token_hash = ?2 AND g.event_id = ?1) AS alias`,
+    )
+      .bind(eventId, hash)
+      .first<{ rev: number | null; guest: number | null; alias: number | null }>();
+    return !!row && typeof row.rev === "number" && (row.guest === 1 || row.alias === 1) && revToken(c.env, row.rev) === known;
+  } catch {
+    return false; // e.g. before migration 0008 or 0015: the full path sorts it out
+  }
+}
+
+// Which event a request has (maybe) changed: any write under /parties/:id that wasn't refused.
+// Listed here are the few writes that change nothing guests see: a calendar ticket and the
+// Spotify consent link (rows of rate_limits / spotify_states), and a comment picture, which
+// shows up only once a comment names it.
+const NO_REV_BUMP = /^\/(calendar|spotify\/connect|comment-images)\/?$/;
+function writtenEvent(c: Context<App>): string | null {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method)) return null;
+  // 4xx: refused before anything was written. 5xx: something may have been written before it failed.
+  if (c.res.status >= 400 && c.res.status < 500) return null;
+  const m = /^\/api\/parties\/([^/]+)(\/.*)?$/.exec(c.req.path);
+  if (!m || (m[2] && NO_REV_BUMP.test(m[2]))) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
   }
 }
 
@@ -397,7 +560,9 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
     me: publicGuest(meRow ? { ...meRow, rsvp: me.rsvp, name: me.name } : me, owner),
     guests: results.map((g) => publicGuest(g, owner)),
     plusOnes: { enabled: max !== null, max: max ?? 0 },
-    comments: await listComments(db, event.id),
+    joining: { locked: await joinLocked(db, event.id) },
+    ...(await listComments(db, event.id)), // comments, commentsMore, commentRefs
+    items: await listItems(db, event.id),
     spotify: await spotifyStatus(env, event.id),
     gifs: !!env.GIPHY_API_KEY,
     photos: await photosStatus(env, event, me),
@@ -407,9 +572,20 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
 
 // ---------- routes ----------
 
-// Security headers for every API response (the pages get theirs from public/_headers).
+// Security headers for every API response (the pages get theirs from public/_headers,
+// event pages included: see eventPage).
+// Also moves the event's revision on after a write (see "event revision" above), here rather
+// than in each route so a new route can't forget it. The new revision goes back in
+// `X-Event-Rev`, so the app that made the change doesn't have to fetch the whole event again.
 app.use("*", async (c, next) => {
   await next();
+  const written = writtenEvent(c);
+  if (written) {
+    const rev = await touchRev(c.env, written, true); // never throws: a failed bump doesn't fail the request
+    if (rev) c.res.headers.set("X-Event-Rev", rev);
+  }
+  // The event itself is private to its guests and changes all the time: never cached.
+  if (c.req.method === "GET" && /^\/api\/parties\/[^/]+\/?$/.test(c.req.path)) c.res.headers.set("Cache-Control", "private, no-store");
   c.res.headers.set("X-Content-Type-Options", "nosniff");
   c.res.headers.set("X-Frame-Options", "DENY");
   c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -454,10 +630,16 @@ app.post("/parties", async (c) => {
 
 // Without a valid guest token: a teaser for the join screen.
 // With one: full event, guest list and who "me" is.
+// With a valid token and `?rev=` still current: {unchanged: true} (the live poll, one read).
 app.get("/parties/:id", async (c) => {
-  const event = await getEvent(c.env.DB, c.req.param("id"));
+  const id = c.req.param("id");
+  const known = c.req.query("rev");
+  if (known && (await pollUnchanged(c, id, known))) return c.json({ unchanged: true });
+  // Before any of the event's data is read (see currentRev). Only for callers with a token.
+  const rev = (await tokenHash(c)) ? await currentRev(c.env, id) : null;
+  const event = await getEvent(c.env.DB, id);
   const me = await currentGuest(c, event.id);
-  if (me) return c.json(await fullEvent(c.env, event, me));
+  if (me) return c.json({ ...(await fullEvent(c.env, event, me)), rev });
   const stats = await withPlusOnesFallback((going) =>
     c.env.DB.prepare(
       `SELECT
@@ -468,7 +650,7 @@ app.get("/parties/:id", async (c) => {
       .first<{ host: string | null; going: number }>(),
   );
   return c.json({
-    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event), removed: await wasRemoved(c, event.id) },
+    preview: { title: event.title, date: event.date, time: event.time, theme: event.theme, background_version: event.background_version ?? 0, color: event.color ?? "", hostName: stats?.host, going: stats?.going ?? 0, closed: joinClosed(event), locked: await joinLocked(c.env.DB, event.id), removed: await wasRemoved(c, event.id) },
   });
 });
 
@@ -491,7 +673,9 @@ app.put("/parties/:id/guests/:guestId/host", async (c) => {
 });
 
 // Hosts clean up the guest list, e.g. someone who joined twice from two phones.
-// DELETE …/guests/:guestId removes the guest with their comments, reactions and songs.
+// DELETE …/guests/:guestId removes the guest with their comments, reactions and songs. What they
+// added to the "who brings what" list stays, and what they had claimed is free again
+// (ON DELETE SET NULL in checklist_items).
 // DELETE …/guests/:guestId?into=<otherId> merges them into another guest instead: their
 // comments, reactions, songs and RSVP move over, and their link keeps working as that
 // guest (guest_aliases), so they don't come back as a new duplicate.
@@ -511,6 +695,9 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   const intoId = c.req.query("into");
   if (!intoId) {
     const files = await photoKeys(db, event.id, "guest_id = ?", dup.id);
+    // Their comments go with them (cascade), so the pictures those comments carry must go too.
+    const { results: withPictures } = await db.prepare("SELECT body FROM comments WHERE guest_id = ? AND event_id = ? AND body LIKE '%[img:%'").bind(dup.id, event.id).all<{ body: string }>();
+    files.push(...withPictures.flatMap((r) => commentImageIds(r.body)).map((id) => commentImageKey(event.id, id)));
     const stmts = [];
     // Remember their tokens so the same browser can't simply join again.
     stmts.push(db.prepare(REMOVED_GUESTS_DDL));
@@ -520,7 +707,15 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
     }
     stmts.push(db.prepare("DELETE FROM guests WHERE id = ?").bind(dup.id)); // the rest cascades
     await db.batch(stmts);
-    if (files.length && c.env.PHOTOS) c.executionCtx.waitUntil(c.env.PHOTOS.delete(files));
+    if (c.env.PHOTOS) {
+      const bucket = c.env.PHOTOS;
+      const deleteFiles = async () => {
+        // Plus the pictures they uploaded and never put in a comment.
+        files.push(...(await listCommentImages(bucket, event.id)).filter((o) => o.guest === dup.id).map((o) => o.key));
+        for (let i = 0; i < files.length; i += 1000) await bucket.delete(files.slice(i, i + 1000));
+      };
+      c.executionCtx.waitUntil(deleteFiles().catch((err) => console.error("removed guest's files", err)));
+    }
     return c.json(await fullEvent(c.env, event, me));
   }
   if (intoId === dup.id) throw new HttpError(400, "Choisissez un autre invité", "Pick a different guest", "Başka bir davetli seçin");
@@ -547,6 +742,13 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   }
   if (await hasTable(db, "photos")) {
     stmts.push(db.prepare("UPDATE photos SET guest_id = ?1 WHERE guest_id = ?2").bind(intoId, dup.id));
+  }
+  if (await hasTable(db, "checklist_items")) {
+    // What the duplicate added to the "who brings what" list, and what they said they'd bring.
+    stmts.push(
+      db.prepare("UPDATE checklist_items SET added_by = ?1 WHERE added_by = ?2").bind(intoId, dup.id),
+      db.prepare("UPDATE checklist_items SET claimed_by = ?1 WHERE claimed_by = ?2").bind(intoId, dup.id),
+    );
   }
   if (await hasAliases(db)) {
     stmts.push(
@@ -579,6 +781,8 @@ function joinClosed(event: EventRow, now = new Date()): boolean {
 app.post("/parties/:id/join", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   if (joinClosed(event)) throw new HttpError(403, "La soirée est passée : seuls les invités déjà inscrits peuvent ouvrir cette page.", "This party is over: only guests who already joined can open this page.", "Parti sona erdi: bu sayfayı yalnızca daha önce katılmış davetliler açabilir.");
+  // Before the rate limiter: a refused join on a closed event doesn't use up the IP's quota.
+  if (await joinLocked(c.env.DB, event.id)) throw new HttpError(403, "Les inscriptions sont fermées : l'organisateur a fermé l'événement aux nouveaux invités.", "Joining is closed: the organizer has closed the event to new guests.", "Kayıtlar kapalı: organizatör etkinliği yeni davetlilere kapattı.");
   await throttle(c, "join", clientIp(c));
   if (await wasRemoved(c, event.id)) throw new HttpError(403, "L'organisateur vous a retiré de cet événement.", "The organizer removed you from this event.", "Organizatör sizi bu etkinlikten çıkardı.");
   const count = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM guests WHERE event_id = ?").bind(event.id).first<{ n: number }>();
@@ -653,6 +857,19 @@ app.put("/parties/:id/plus-ones-settings", async (c) => {
   return c.json(await fullEvent(c.env, event, me));
 });
 
+// Host setting: { locked: true } closes the event to new guests. The shared link then lets
+// nobody join; guests already in, their tokens and personal links are not affected.
+app.put("/parties/:id/join-settings", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  if (me.is_host !== 1) throw new HttpError(403, "Seul l'hôte peut changer ce réglage", "Only the host can change this setting", "Bu ayarı yalnızca ev sahibi değiştirebilir");
+  const locked = (await body(c)).locked;
+  if (typeof locked !== "boolean") throw new HttpError(400, "locked doit être vrai ou faux", "locked must be true or false", "locked true veya false olmalı");
+  await setJoinLocked(db, event.id, locked);
+  return c.json(await fullEvent(c.env, event, me));
+});
+
 // Rename yourself.
 app.patch("/parties/:id/me", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
@@ -704,15 +921,23 @@ app.patch("/parties/:id", async (c) => {
   return c.json(await fullEvent(c.env, next, me));
 });
 
-// The owner (creator) deletes the event for everyone; co-hosts can't. Guests, comments, background,
-// Spotify link and song history go with it (ON DELETE CASCADE).
+// Deletes an event completely: its files in R2 (album photos, their thumbnails, comment pictures:
+// everything under "<event id>/"), then its row, which takes every other row with it (ON DELETE
+// CASCADE: guests, comments, reactions, songs, Spotify link and consent states, background picture,
+// album list, guest aliases, removed-guest markers, "who brings what" items, revision).
+// The ONE way an event is deleted: the owner's button and the nightly retention both come here.
+// Files first: if that fails the event is still there, and deleting it can simply be tried again.
+async function deleteEvent(env: Env, eventId: string) {
+  if (env.PHOTOS) await deletePrefix(env.PHOTOS, `${eventId}/`);
+  await env.DB.prepare("DELETE FROM events WHERE id = ?").bind(eventId).run();
+}
+
+// The owner (creator) deletes the event for everyone; co-hosts can't.
 app.delete("/parties/:id", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   const me = await requireGuest(c, event.id);
   if (me.id !== (await ownerId(c.env.DB, event.id))) throw new HttpError(403, "Seul le créateur de l'événement peut le supprimer", "Only the event's creator can delete it", "Etkinliği yalnızca onu oluşturan kişi silebilir");
-  await c.env.DB.prepare("DELETE FROM events WHERE id = ?").bind(event.id).run();
-  // The photo files aren't in D1, so they don't cascade: remove everything under the event's prefix.
-  if (c.env.PHOTOS) c.executionCtx.waitUntil(deletePrefix(c.env.PHOTOS, `${event.id}/`));
+  await deleteEvent(c.env, event.id);
   return c.json({ deleted: true });
 });
 
@@ -749,7 +974,16 @@ app.post("/mine", async (c) => {
 app.get("/parties/:id/comments", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   await requireGuest(c, event.id);
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  // ?before=<seq of the oldest comment held>&limit=<1 to 200>: the page before that comment.
+  const num = (name: string, fallback: number | null) => {
+    const raw = c.req.query(name);
+    if (raw === undefined || raw === "") return fallback;
+    if (!/^[0-9]{1,15}$/.test(raw) || Number(raw) < 1) throw new HttpError(400, "Paramètre invalide", "Invalid parameter", "Geçersiz parametre");
+    return Number(raw);
+  };
+  const before = num("before", null);
+  const limit = Math.min(num("limit", COMMENTS_PAGE)!, COMMENTS_PAGE);
+  return c.json(await listComments(c.env.DB, event.id, before, limit));
 });
 
 app.post("/parties/:id/comments", async (c) => {
@@ -766,7 +1000,7 @@ app.post("/parties/:id/comments", async (c) => {
   await c.env.DB.prepare("INSERT INTO comments (id, event_id, guest_id, body) VALUES (?, ?, ?, ?)")
     .bind(randomId(9), event.id, me.id, text)
     .run();
-  return c.json({ comments: await listComments(c.env.DB, event.id) }, 201);
+  return c.json(await listComments(c.env.DB, event.id), 201);
 });
 
 // React to a comment with an emoji ({ liked: true, emoji: "😂" }), or remove your
@@ -792,7 +1026,7 @@ app.put("/parties/:id/comments/:commentId/like", async (c) => {
       .bind(commentId, me.id, emoji)
       .run();
   }
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // GIF search for comments, proxied so the GIPHY key stays secret. A comment stores a GIF
@@ -848,7 +1082,7 @@ app.patch("/parties/:id/comments/:commentId", async (c) => {
   const dropped = before.filter((id) => !kept.has(id));
   c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, dropped, row.guest_id));
   await c.env.DB.prepare("UPDATE comments SET body = ?, edited_at = datetime('now') WHERE id = ?").bind(text, commentId).run();
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // Hosts pin one comment to the top of the wall ({ pinned: true | false }).
@@ -867,7 +1101,7 @@ app.put("/parties/:id/comments/:commentId/pin", async (c) => {
   )
     .bind(commentId, event.id)
     .run();
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // Authors can delete their own comments; the host can delete any.
@@ -882,7 +1116,134 @@ app.delete("/parties/:id/comments/:commentId", async (c) => {
   await c.env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(c.req.param("commentId")).run();
   // Pictures attached to the comment live in R2 only: remove them too.
   c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, commentImageIds(row.body), row.guest_id));
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
+});
+
+// ---------- "Qui apporte quoi ?": the shared list of things to bring ----------
+// Anyone inside the event adds an item; one guest at a time claims it. The table is created
+// here the first time something is written, so the feature doesn't wait for migration 0014
+// (which creates the same table). Until then the list simply reads as empty.
+
+const ITEMS_PER_EVENT = 100;
+const CHECKLIST_DDL = [
+  "CREATE TABLE IF NOT EXISTS checklist_items (id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, text TEXT NOT NULL, added_by TEXT REFERENCES guests(id) ON DELETE SET NULL, claimed_by TEXT REFERENCES guests(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+  "CREATE INDEX IF NOT EXISTS idx_checklist_items_event ON checklist_items(event_id)",
+  "CREATE INDEX IF NOT EXISTS idx_checklist_items_added_by ON checklist_items(added_by)",
+  "CREATE INDEX IF NOT EXISTS idx_checklist_items_claimed_by ON checklist_items(claimed_by)",
+];
+
+// Runs a write on checklist_items, creating the table first when it isn't there yet.
+async function withChecklist<T>(db: D1Database, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+    await db.batch(CHECKLIST_DDL.map((sql) => db.prepare(sql)));
+    return run();
+  }
+}
+
+type ItemRow = { id: string; text: string; added_by: string | null; added_name: string | null; claimed_by: string | null; claimed_name: string | null };
+
+// Unclaimed items first, then the claimed ones, each in the order they were added. Names come
+// from the guests table so renames show up. addedBy is null once that guest was removed.
+async function listItems(db: D1Database, eventId: string) {
+  let results: ItemRow[];
+  try {
+    results = (
+      await db
+        .prepare(
+          `SELECT i.id, i.text, i.added_by, a.name AS added_name, i.claimed_by, k.name AS claimed_name
+           FROM checklist_items i
+           LEFT JOIN guests a ON a.id = i.added_by
+           LEFT JOIN guests k ON k.id = i.claimed_by
+           WHERE i.event_id = ? ORDER BY (i.claimed_by IS NOT NULL), i.rowid LIMIT ${ITEMS_PER_EVENT}`,
+        )
+        .bind(eventId)
+        .all<ItemRow>()
+    ).results;
+  } catch (err) {
+    if (String(err).includes("no such table")) return [];
+    throw err;
+  }
+  return results.map((r) => ({
+    id: r.id,
+    text: r.text,
+    addedBy: r.added_by && r.added_name !== null ? { id: r.added_by, name: r.added_name } : null,
+    claimedBy: r.claimed_by && r.claimed_name !== null ? { id: r.claimed_by, name: r.claimed_name } : null,
+  }));
+}
+
+const itemGone = () => new HttpError(404, "Cet élément n'est plus dans la liste", "This item is no longer on the list", "Bu madde artık listede değil");
+const getItem = (db: D1Database, eventId: string, itemId: string) =>
+  db.prepare("SELECT added_by, claimed_by FROM checklist_items WHERE id = ? AND event_id = ?").bind(itemId, eventId).first<{ added_by: string | null; claimed_by: string | null }>();
+
+// Add an item: { text } (1 to 80 characters, on one line).
+app.post("/parties/:id/items", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const raw = (await body(c)).text;
+  const text = str(typeof raw === "string" ? raw.replace(/\s+/g, " ") : raw, "text", LIMITS.item, true);
+  await throttle(c, "item", me.id);
+  // The count is checked in the same statement, so two people adding at once can't pass the limit.
+  const res = await withChecklist(db, () =>
+    db
+      .prepare(
+        `INSERT INTO checklist_items (id, event_id, text, added_by)
+         SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM checklist_items WHERE event_id = ?2) < ${ITEMS_PER_EVENT}`,
+      )
+      .bind(randomId(9), event.id, text, me.id)
+      .run(),
+  );
+  if (!res.meta.changes) throw new HttpError(409, `La liste est pleine (${ITEMS_PER_EVENT} éléments au plus)`, `The list is full (${ITEMS_PER_EVENT} items at most)`, `Liste dolu (en fazla ${ITEMS_PER_EVENT} madde)`);
+  return c.json({ items: await listItems(db, event.id) }, 201);
+});
+
+// { claimed: true }: "I'll bring it", only while nobody else has it. { claimed: false }: give it
+// back; your own claim, or anyone's for a host.
+app.put("/parties/:id/items/:itemId/claim", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const itemId = c.req.param("itemId");
+  const claimed = (await body(c)).claimed;
+  if (typeof claimed !== "boolean") throw new HttpError(400, "claimed doit être vrai ou faux", "claimed must be true or false", "claimed true veya false olmalı");
+  // One statement decides: of two people tapping at the same time, only one changes the row.
+  const res = await withChecklist(db, () =>
+    claimed
+      ? db.prepare("UPDATE checklist_items SET claimed_by = ?1 WHERE id = ?2 AND event_id = ?3 AND claimed_by IS NULL").bind(me.id, itemId, event.id).run()
+      : db.prepare("UPDATE checklist_items SET claimed_by = NULL WHERE id = ?2 AND event_id = ?3 AND (claimed_by = ?1 OR (?4 = 1 AND claimed_by IS NOT NULL))").bind(me.id, itemId, event.id, me.is_host).run(),
+  );
+  if (!res.meta.changes) {
+    const row = await getItem(db, event.id, itemId);
+    if (!row) throw itemGone();
+    if (claimed && row.claimed_by !== me.id) throw new HttpError(409, "Quelqu'un s'en occupe déjà", "Someone else is already bringing this", "Bunu zaten başka biri üstlendi");
+    if (!claimed && row.claimed_by) throw new HttpError(403, "Seule la personne qui s'en occupe, ou un hôte, peut libérer cet élément", "Only the person bringing this, or a host, can free it up", "Bu maddeyi yalnızca onu üstlenen kişi veya bir ev sahibi serbest bırakabilir");
+    // Otherwise it is already as asked (claimed by me, or free): nothing to do.
+  }
+  return c.json({ items: await listItems(db, event.id) });
+});
+
+// The person who added an item can delete it while nobody else has claimed it; hosts can delete any.
+app.delete("/parties/:id/items/:itemId", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const itemId = c.req.param("itemId");
+  const res = await withChecklist(db, () =>
+    db
+      .prepare("DELETE FROM checklist_items WHERE id = ?2 AND event_id = ?3 AND (?4 = 1 OR (added_by = ?1 AND (claimed_by IS NULL OR claimed_by = ?1)))")
+      .bind(me.id, itemId, event.id, me.is_host)
+      .run(),
+  );
+  if (!res.meta.changes) {
+    const row = await getItem(db, event.id, itemId);
+    if (!row) throw itemGone();
+    if (row.added_by === me.id) throw new HttpError(403, "Quelqu'un s'en occupe déjà : seul un hôte peut encore le supprimer", "Someone is already bringing this: only a host can still delete it", "Bunu biri üstlendi: artık yalnızca bir ev sahibi silebilir");
+    throw new HttpError(403, "Vous ne pouvez supprimer que ce que vous avez ajouté", "You can only delete what you added", "Yalnızca kendi eklediklerinizi silebilirsiniz");
+  }
+  return c.json({ items: await listItems(db, event.id) });
 });
 
 // ---------- colors ----------
@@ -892,7 +1253,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 
 // Must match FONTS and CARDS in public/app.js.
 const FONTS = ["bricolage", "system", "playfair", "abril", "limelight", "bebas", "poppins", "spacemono", "pacifico", "lobster", "dancing", "caveat"];
-const CARDS = ["hero", "info", "rsvp", "guests", "music", "photos", "comments"];
+const CARDS = ["hero", "info", "rsvp", "guests", "items", "music", "photos", "comments"];
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 // Per-card fonts, text colors and layout: {"info": {"titleFont": "playfair", "title": "#rrggbb", "textFont": "...", "text": "#rrggbb", "size": "half", "order": 0}, ...}
@@ -1164,8 +1525,24 @@ const COMMENT_IMAGE_TYPES = ["image/jpeg", "image/webp", "image/gif"];
 const COMMENT_IMAGE_MAX_BYTES = { "image/gif": 4_000_000, default: 2_000_000 };
 const commentImageKey = (eventId: string, id: string) => `${eventId}/c/${id}`;
 
-function commentImageIds(body: string): string[] {
-  return [...body.matchAll(/^\[img:([A-Za-z0-9_-]{8,40}):\d+x\d+\]$/gm)].map((m) => m[1]);
+// Every comment picture of an event: its key, who uploaded it, when (ms).
+async function listCommentImages(bucket: R2Bucket, eventId: string) {
+  const all: { key: string; guest: string | undefined; uploaded: number }[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix: `${eventId}/c/`, cursor, limit: 1000, include: ["customMetadata"] });
+    for (const o of page.objects) all.push({ key: o.key, guest: o.customMetadata?.guest, uploaded: o.uploaded.getTime() });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return all;
+}
+
+// Among these pictures, the ones uploaded more than `graceMs` ago that no comment of the event names.
+async function unusedCommentImages(db: D1Database, eventId: string, objects: { key: string; uploaded: number }[], graceMs: number): Promise<string[]> {
+  const nowMs = Date.now();
+  if (!objects.some((o) => o.uploaded < nowMs - graceMs)) return [];
+  const { results } = await db.prepare("SELECT body FROM comments WHERE event_id = ? AND body LIKE '%[img:%'").bind(eventId).all<{ body: string }>();
+  return orphanCommentImages(objects, results.map((r) => r.body), nowMs, graceMs);
 }
 
 // Each file remembers who uploaded it (customMetadata.guest). A comment may only carry
@@ -1195,29 +1572,19 @@ async function deleteCommentImages(env: Env, eventId: string, ids: string[], aut
 
 const COMMENT_IMAGES_PER_HOUR = 60; // per guest
 const COMMENT_IMAGES_PER_EVENT = 3000;
+const COMMENT_IMAGE_GRACE_MS = 3_600_000; // a picture uploaded this long ago and still in no comment is an orphan
 
 // Enforces the limits above, and cleans up this guest's pictures that never made it into
 // a comment (uploaded over an hour ago, named by no comment).
 async function checkCommentImageQuota(c: Context<App>, bucket: R2Bucket, eventId: string, guestId: string) {
-  let total = 0;
-  const mine: { key: string; uploaded: number }[] = [];
-  let cursor: string | undefined;
-  do {
-    const page = await bucket.list({ prefix: `${eventId}/c/`, cursor, limit: 1000, include: ["customMetadata"] });
-    total += page.objects.length;
-    for (const o of page.objects) if (o.customMetadata?.guest === guestId) mine.push({ key: o.key, uploaded: o.uploaded.getTime() });
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor);
-  const hourAgo = Date.now() - 3_600_000;
-  const old = mine.filter((o) => o.uploaded < hourAgo);
-  if (old.length) {
-    const { results } = await c.env.DB.prepare("SELECT body FROM comments WHERE event_id = ? AND body LIKE '%[img:%'").bind(eventId).all<{ body: string }>();
-    const used = new Set(results.flatMap((r) => commentImageIds(r.body)));
-    const orphans = old.map((o) => o.key).filter((key) => !used.has(key.slice(key.lastIndexOf("/") + 1)));
-    if (orphans.length) c.executionCtx.waitUntil(bucket.delete(orphans));
-    total -= orphans.length;
-  }
-  if (mine.length - old.length >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit", "Çok fazla görsel oldu! Biraz sonra tekrar deneyin");
+  const all = await listCommentImages(bucket, eventId);
+  let total = all.length;
+  const mine = all.filter((o) => o.guest === guestId);
+  const recent = mine.filter((o) => o.uploaded >= Date.now() - COMMENT_IMAGE_GRACE_MS).length;
+  const orphans = await unusedCommentImages(c.env.DB, eventId, mine, COMMENT_IMAGE_GRACE_MS);
+  if (orphans.length) c.executionCtx.waitUntil(bucket.delete(orphans));
+  total -= orphans.length;
+  if (recent >= COMMENT_IMAGES_PER_HOUR) throw new HttpError(429, "Ça fait beaucoup d'images ! Réessayez dans un moment", "That's a lot of images! Try again in a bit", "Çok fazla görsel oldu! Biraz sonra tekrar deneyin");
   if (total >= COMMENT_IMAGES_PER_EVENT) throw new HttpError(409, "Cet événement a atteint le nombre maximum d'images", "This event has reached the maximum number of images", "Bu etkinlik en fazla görsel sayısına ulaştı");
 }
 
@@ -1483,7 +1850,12 @@ app.get("/spotify/callback", async (c) => {
     .first<{ event_id: string; guest_id: string; created_at: number }>();
   if (!row || row.created_at < now() - 900) return c.redirect("/?spotify=expired");
   await c.env.DB.prepare("DELETE FROM spotify_states WHERE state = ?").bind(state).run();
-  const back = (result: string) => c.redirect(`/e/${row.event_id}?spotify=${result}`);
+  // A GET that writes (the playlist link, the Spotify connection), so the middleware doesn't see
+  // it: move the event's revision on here, whichever way this ends.
+  const back = async (result: string) => {
+    await touchRev(c.env, row.event_id, true);
+    return c.redirect(`/e/${row.event_id}?spotify=${result}`);
+  };
   if (getCookie(c, STATE_COOKIE) !== state) return back("error"); // not the browser that started
   setCookie(c, STATE_COOKIE, "", { path: "/api/spotify", maxAge: 0 });
 
@@ -1599,6 +1971,108 @@ app.post("/parties/:id/spotify/songs", async (c) => {
   return c.json({ songs: await listSongs(c.env.DB, event.id) }, 201);
 });
 
+// Takes a song added through the app out of the playlist: the guest who added it, or a host.
+// Spotify removes a track by its URI, so every copy of it in the playlist goes. The app itself
+// never adds a track twice (UNIQUE (event_id, track_id), and the 409 above), so that only matters
+// when the host also put the same track in the playlist by hand in Spotify: that copy goes too.
+// A track that is no longer in the playlist is a success for Spotify as well (200), so a song
+// someone already removed in Spotify just leaves the list. The row is deleted only once Spotify
+// has said yes: on any refusal or failure the song stays in the list and can be tried again.
+// Uses the same permission as adding (playlist-modify-public / playlist-modify-private).
+app.delete("/parties/:id/spotify/songs/:songId", async (c) => {
+  const event = await getEvent(c.env.DB, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const row = await c.env.DB.prepare("SELECT id, guest_id, track_id FROM song_adds WHERE id = ? AND event_id = ?")
+    .bind(c.req.param("songId"), event.id)
+    .first<{ id: string; guest_id: string; track_id: string }>();
+  if (!row) throw new HttpError(404, "Chanson introuvable", "Song not found", "Şarkı bulunamadı");
+  if (row.guest_id !== me.id && me.is_host !== 1)
+    throw new HttpError(403, "Vous ne pouvez retirer que les chansons que vous avez ajoutées", "You can only remove the songs you added", "Yalnızca kendi eklediğiniz şarkıları kaldırabilirsiniz");
+  if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site", "Spotify bu sitede ayarlanmamış");
+  const link = await getLink(c.env, event.id);
+  if (!link)
+    throw new HttpError(409, "Spotify n'est plus connecté. L'hôte doit reconnecter Spotify pour retirer une chanson.", "Spotify is no longer connected. The host needs to reconnect Spotify to remove a song.", "Spotify artık bağlı değil. Şarkı kaldırmak için ev sahibinin Spotify'ı yeniden bağlaması gerekiyor.");
+
+  const removed = await spotifyCall(c.env, link, `/playlists/${link.playlist_id}/items`, {
+    method: "DELETE",
+    body: JSON.stringify({ items: [{ uri: `spotify:track:${row.track_id}` }] }),
+  });
+  if (removed.status === 403)
+    throw new HttpError(502, "Spotify refuse le retrait. L'hôte doit reconnecter Spotify avec le compte propriétaire de la playlist.", "Spotify refused to remove it. The host needs to reconnect Spotify with the account that owns the playlist.", "Spotify şarkıyı kaldırmayı reddetti. Ev sahibinin Spotify'ı çalma listesinin sahibi olan hesapla yeniden bağlaması gerekiyor.");
+  if (!removed.ok) {
+    console.error("spotify remove error", removed.status);
+    throw new HttpError(502, "Spotify n'a pas pu retirer la chanson, réessayez", "Spotify couldn't remove the song, try again", "Spotify şarkıyı kaldıramadı, tekrar deneyin");
+  }
+  await c.env.DB.prepare("DELETE FROM song_adds WHERE id = ?").bind(row.id).run();
+  return c.json({ songs: await listSongs(c.env.DB, event.id) });
+});
+
+// ---------- add to calendar (.ics) ----------
+// Phones open a calendar file best from a real link (iOS shows its "add to calendar" sheet for
+// a text/calendar page, not for a file made in the page), and a link can't carry the
+// Authorization header. So the app first asks for a ticket with the guest token, then sends the
+// browser to the file with that ticket in the URL. A ticket is random, tied to one event, good
+// for two minutes and a few downloads (some browsers and download managers ask twice), and it
+// is not the guest token: it can't open the event or do anything else. Only its hash is kept,
+// in rate_limits (bucket = when it ends, count = downloads so far), so no schema change.
+
+const CALENDAR_TICKET_SECONDS = 120;
+const CALENDAR_TICKET_USES = 5;
+const calendarTicketKey = async (eventId: string, ticket: string) => `ics:${(await sha256(`${eventId}:${ticket}`)).slice(0, 40)}`;
+
+app.post("/parties/:id/calendar", async (c) => {
+  const event = await getEvent(c.env.DB, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  await throttle(c, "calendar", me.id); // also makes sure rate_limits exists
+  const ticket = randomId(24);
+  await c.env.DB.prepare("INSERT INTO rate_limits (key, bucket, count) VALUES (?, ?, 0)")
+    .bind(await calendarTicketKey(event.id, ticket), Math.floor(Date.now() / 1000) + CALENDAR_TICKET_SECONDS)
+    .run();
+  return c.json({ url: `/api/parties/${encodeURIComponent(event.id)}/calendar.ics?ticket=${ticket}`, expiresIn: CALENDAR_TICKET_SECONDS }, 201);
+});
+
+app.get("/parties/:id/calendar.ics", async (c) => {
+  const refused = new HttpError(403, "Ce lien de calendrier a expiré. Rouvrez l'événement et réessayez.", "This calendar link has expired. Open the event again and retry.", "Bu takvim bağlantısının süresi doldu. Etkinliği yeniden açıp tekrar deneyin.");
+  const ticket = c.req.query("ticket") ?? "";
+  if (!/^[\w-]{20,64}$/.test(ticket)) throw refused;
+  const event = await getEvent(c.env.DB, c.req.param("id"));
+  let used: { count: number } | null = null;
+  try {
+    used = await c.env.DB.prepare("UPDATE rate_limits SET count = count + 1 WHERE key = ? AND bucket >= ? AND count < ? RETURNING count")
+      .bind(await calendarTicketKey(event.id, ticket), Math.floor(Date.now() / 1000), CALENDAR_TICKET_USES)
+      .first<{ count: number }>();
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+  }
+  if (!used) throw refused;
+  const ics = buildIcs(event, `${new URL(c.req.url).origin}/e/${encodeURIComponent(event.id)}`);
+  if (!ics) throw new HttpError(404, "Introuvable", "Not found", "Bulunamadı");
+  return new Response(ics, {
+    headers: {
+      "Content-Type": "text/calendar; charset=utf-8",
+      // inline: iOS then offers to add the event instead of saving a file; the name is for browsers that download it.
+      "Content-Disposition": `inline; filename="${icsFileName(event.title)}"`,
+      "Cache-Control": "private, no-store",
+    },
+  });
+});
+
+// ---------- site settings the pages need ----------
+// Public, nothing secret: what the privacy page says about how long events are kept comes from
+// here, so the page states exactly what the nightly housekeeping does (same retentionSetting).
+app.get("/config", (c) => {
+  const contact = typeof c.env.CONTACT_EMAIL === "string" ? c.env.CONTACT_EMAIL.trim() : "";
+  return c.json(
+    {
+      retentionDays: retentionSetting(c.env.RETENTION_DAYS).days, // 0 = events are kept until their creator deletes them
+      retentionGraceDays: RETENTION_GRACE_DAYS,
+      contactEmail: contact.length <= 100 && /^[^\s@<>"'&]+@[^\s@<>"'&]+\.[^\s@<>"'&]+$/.test(contact) ? contact : "",
+    },
+    200,
+    { "Cache-Control": "public, max-age=300" },
+  );
+});
+
 app.notFound((c) => c.json({ error: say(c, "Introuvable", "Not found", "Bulunamadı") }, 404));
 
 app.onError((err, c) => {
@@ -1607,4 +2081,257 @@ app.onError((err, c) => {
   return c.json({ error: say(c, "Une erreur est survenue", "Something went wrong", "Bir hata oluştu") }, 500);
 });
 
-export default app;
+// ---------- link previews (Open Graph) for /e/<event id> ----------
+// Chat apps (WhatsApp, iMessage, Instagram…) read the tags from the HTML without running the
+// app, so the Worker answers /e/* itself (`run_worker_first` in wrangler.jsonc): it takes the
+// usual shell (public/index.html) from the assets binding and fills in the tags that are
+// already there. Only what the join screen shows to anyone with the link goes in: title, date,
+// time, host name and background picture. The headers of the shell (public/_headers) are kept.
+
+type PageLang = "fr" | "en" | "tr";
+const SITE_NAME = "Party Invite";
+const OG_LOCALES: Record<PageLang, string> = { fr: "fr_FR", en: "en_GB", tr: "tr_TR" };
+
+// Crawlers don't send the app's `X-Lang`: French unless `Accept-Language` puts English or
+// Turkish ahead of French (highest q wins, the first listed on a tie).
+function pageLang(req: Request): PageLang {
+  const asked = req.headers.get("X-Lang");
+  if (asked === "en" || asked === "tr" || asked === "fr") return asked;
+  let best: PageLang = "fr";
+  let bestQ = 0;
+  for (const part of (req.headers.get("Accept-Language") || "").split(",")) {
+    const [tag, ...params] = part.trim().toLowerCase().split(";");
+    const lang = tag.split("-")[0];
+    if (lang !== "fr" && lang !== "en" && lang !== "tr") continue;
+    const qParam = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+    const q = qParam ? Number(qParam.slice(2)) : 1;
+    if (q > bestQ) [best, bestQ] = [lang, q]; // NaN and 0 never win
+  }
+  return best;
+}
+
+// "samedi 1 juin 2030 · 20:00", like formatWhen in public/app.js. The stored date and time are
+// already Paris wall-clock values, so they are formatted as they are (UTC in, UTC out).
+function formatWhen(date: string, time: string, lang: PageLang): string {
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const day = new Intl.DateTimeFormat(lang, {
+    timeZone: "UTC",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: Number(todayInParis().slice(0, 4)) === y ? undefined : "numeric",
+  }).format(new Date(Date.UTC(y, m - 1, d)));
+  if (!/^\d{1,2}:\d{2}/.test(time || "")) return day;
+  const [hh, mm] = time.split(":").map(Number);
+  const hour = new Intl.DateTimeFormat(lang, { timeZone: "UTC", hour: "numeric", minute: "2-digit" }).format(new Date(Date.UTC(2000, 0, 1, hh, mm)));
+  return `${day} · ${hour}`;
+}
+
+type PageTags = { title: string; ogTitle: string; description: string; url: string; image: string; imageSize: boolean; lang: PageLang };
+
+// Tags for one event, or null when there is no such event (or the database can't be read).
+async function eventTags(env: Env, id: string, origin: string, lang: PageLang): Promise<PageTags | null> {
+  try {
+    const event = await env.DB.prepare("SELECT id, title, date, time, MAX(background_version, 0) AS background_version FROM events WHERE id = ?")
+      .bind(id)
+      .first<{ id: string; title: string; date: string; time: string; background_version: number }>();
+    if (!event) return null;
+    const hosts = await env.DB.prepare("SELECT name FROM guests WHERE event_id = ? AND is_host = 1 ORDER BY created_at").bind(event.id).all<{ name: string }>();
+    const names = hosts.results.map((h) => h.name).join({ fr: " et ", en: " and ", tr: " ve " }[lang]);
+    const by = names && { fr: `Invitation de ${names}`, en: `Invitation from ${names}`, tr: `Davet eden: ${names}` }[lang];
+    const fallback = { fr: "Vous êtes invité·e !", en: "You're invited!", tr: "Davetlisiniz!" }[lang];
+    return {
+      title: `${event.title} · ${SITE_NAME}`,
+      ogTitle: event.title,
+      description: [formatWhen(event.date, event.time, lang), by].filter(Boolean).join(" — ") || fallback,
+      url: `${origin}/e/${encodeURIComponent(event.id)}`,
+      // The background picture is public (GET /api/parties/:id/background); ?v= changes with the picture.
+      image: event.background_version ? `${origin}/api/parties/${encodeURIComponent(event.id)}/background?v=${event.background_version}` : `${origin}${DEFAULT_SHARE_IMAGE}`,
+      imageSize: !event.background_version, // only the default picture's size is known
+      lang,
+    };
+  } catch (err) {
+    console.error(err);
+    return null;
+  }
+}
+
+const DEFAULT_SHARE_IMAGE = "/share.png"; // 1200×630, see public/index.html
+
+async function eventPage(req: Request, env: Env, id: string): Promise<Response> {
+  const url = new URL(req.url);
+  // The shell with its headers from public/_headers. A fresh GET: no conditional headers, no cookies.
+  const shell = await env.ASSETS.fetch(new Request(new URL("/", url), { headers: { Accept: "text/html" } }));
+  if (!shell.ok || !(shell.headers.get("Content-Type") || "").includes("text/html")) return shell;
+
+  const lang = pageLang(req);
+  const tags = await eventTags(env, id, url.origin, lang);
+  // Titles and names are typed by people: everything is escaped here and inserted as ready HTML,
+  // so nothing can break out of its attribute or tag.
+  const esc = (text: string) => text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] ?? "&#39;");
+  const og = (property: string, value: string) => ({
+    element: (el: Element) => void el.replace(`<meta property="${property}" content="${esc(value)}">`, { html: true }),
+  });
+  let rewriter = new HTMLRewriter()
+    // Event links are private: keep them out of search engines (preview crawlers don't mind).
+    .on("head", { element: (el) => void el.append('<meta name="robots" content="noindex">\n', { html: true }) })
+    .on('meta[property="og:image"]', og("og:image", tags?.image ?? `${url.origin}${DEFAULT_SHARE_IMAGE}`))
+    .on('meta[property="og:url"]', og("og:url", tags?.url ?? `${url.origin}/`));
+  if (tags) {
+    rewriter = rewriter
+      .on("title", { element: (el) => void el.setInnerContent(esc(tags.title), { html: true }) })
+      .on('meta[name="description"]', {
+        element: (el) => void el.replace(`<meta name="description" content="${esc(tags.description)}">`, { html: true }),
+      })
+      .on('meta[property="og:title"]', og("og:title", tags.ogTitle))
+      .on('meta[property="og:description"]', og("og:description", tags.description))
+      .on('meta[property="og:locale"]', og("og:locale", OG_LOCALES[tags.lang]));
+    if (!tags.imageSize) {
+      rewriter = rewriter
+        .on('meta[property="og:image:width"]', { element: (el) => void el.remove() })
+        .on('meta[property="og:image:height"]', { element: (el) => void el.remove() });
+    }
+  }
+  const res = rewriter.transform(shell);
+  const headers = new Headers(res.headers); // keeps the CSP and friends
+  headers.delete("ETag"); // the shell's ETag doesn't describe this page
+  headers.delete("Content-Length");
+  headers.set("Cache-Control", "no-cache"); // title edits and app updates show up at once
+  headers.set("Vary", "Accept-Language, X-Lang");
+  return new Response(req.method === "HEAD" ? null : res.body, { status: 200, headers });
+}
+
+// ---------- nightly housekeeping (Cron Trigger, see "triggers" in wrangler.jsonc) ----------
+// 1. Always: rows that are expired by the rules the routes already apply (old rate-limit windows,
+//    used-up or expired calendar tickets, Spotify consent states older than 15 minutes).
+// 2. Event retention, only when RETENTION_DAYS is set: events whose date is more than that many
+//    days in the past are deleted with deleteEvent, the owner's "delete the event". While it is
+//    off, the run only counts what RETENTION_PREVIEW_DAYS would delete.
+// 3. Always: comment pictures that no comment names a day after their upload, for a few events
+//    picked at random each night (the same rule as checkCommentImageQuota, with a longer wait).
+// Every step stands alone: a missing table or a failure is noted and the next step still runs.
+// The log line holds counts only: no title, no name, no event id (an event's id is its link).
+
+const ORPHAN_SWEEP_EVENTS = 10; // events whose comment pictures are checked per run
+const ORPHAN_SWEEP_GRACE_MS = 24 * 3_600_000;
+
+type HousekeepingReport = Record<string, number | string>;
+
+const sqlTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace("T", " "); // as D1's datetime('now')
+
+// The events eventIsDue would accept, oldest first. `days` must come from retentionSetting.
+const DUE_WHERE = "date(date) IS date AND date < ?1 AND updated_at < ?2";
+function dueBindings(days: number, nowMs: number): [string, string] | null {
+  const before = daysBefore(todayInParis(), days);
+  return before ? [before, sqlTime(nowMs - RETENTION_GRACE_DAYS * 86_400_000)] : null;
+}
+
+async function deleteOldEvents(env: Env, days: number, nowMs: number, report: HousekeepingReport) {
+  const bind = dueBindings(days, nowMs);
+  if (!bind) return;
+  const { results } = await env.DB.prepare(`SELECT id, date, updated_at FROM events WHERE ${DUE_WHERE} ORDER BY date, id LIMIT ?3`)
+    .bind(...bind, RETENTION_BATCH)
+    .all<{ id: string; date: string; updated_at: string }>();
+  const today = todayInParis();
+  let deleted = 0;
+  let failed = 0;
+  for (const event of results) {
+    if (!eventIsDue(event, days, today, nowMs)) continue; // the rule itself has the last word
+    try {
+      await deleteEvent(env, event.id);
+      deleted++;
+    } catch (err) {
+      failed++;
+      console.error("housekeeping: an event could not be deleted", String(err));
+    }
+  }
+  report.eventsDeleted = deleted;
+  if (failed) report.eventsFailed = failed;
+  if (results.length === RETENTION_BATCH) report.moreEventsNextRun = "yes";
+}
+
+async function sweepCommentImages(env: Env, report: HousekeepingReport) {
+  const bucket = env.PHOTOS;
+  if (!bucket) return;
+  const { results } = await env.DB.prepare("SELECT id FROM events ORDER BY random() LIMIT ?").bind(ORPHAN_SWEEP_EVENTS).all<{ id: string }>();
+  let removed = 0;
+  for (const { id } of results) {
+    const orphans = await unusedCommentImages(env.DB, id, await listCommentImages(bucket, id), ORPHAN_SWEEP_GRACE_MS);
+    for (let i = 0; i < orphans.length; i += 1000) await bucket.delete(orphans.slice(i, i + 1000));
+    removed += orphans.length;
+  }
+  report.orphanPicturesDeleted = removed;
+}
+
+async function housekeeping(env: Env): Promise<HousekeepingReport> {
+  const nowMs = Date.now();
+  const nowS = Math.floor(nowMs / 1000);
+  const report: HousekeepingReport = {};
+  const step = async (name: string, run: () => Promise<void>) => {
+    try {
+      await run();
+    } catch (err) {
+      const text = String(err);
+      report[name] = text.includes("no such table") ? "no table" : "failed";
+      if (!text.includes("no such table")) console.error(`housekeeping: ${name} failed`, text);
+    }
+  };
+
+  // Rate-limit windows that ended over two hours ago (as throttle does now and then), and
+  // calendar tickets past their time (calendar.ics refuses them from that second on).
+  await step("rateLimitRowsDeleted", async () => {
+    const res = await env.DB.prepare("DELETE FROM rate_limits WHERE bucket < ?1 OR (key LIKE 'ics:%' AND bucket < ?2)").bind(nowS - 7200, nowS).run();
+    report.rateLimitRowsDeleted = res.meta.changes ?? 0;
+  });
+  // Spotify consent links: the callback refuses a state older than 15 minutes.
+  await step("spotifyStatesDeleted", async () => {
+    const res = await env.DB.prepare("DELETE FROM spotify_states WHERE created_at < ?").bind(nowS - 900).run();
+    report.spotifyStatesDeleted = res.meta.changes ?? 0;
+  });
+
+  const retention = retentionSetting(env.RETENTION_DAYS);
+  report.retentionDays = retention.days || "off";
+  if (retention.refused) {
+    report.retentionRefused = retention.refused;
+    console.warn(`housekeeping: RETENTION_DAYS is refused (${retention.refused}); automatic deletion of events stays off`);
+  }
+  if (retention.days) await step("eventsDeleted", () => deleteOldEvents(env, retention.days, nowMs, report));
+  else {
+    // Off: only say how many events a year's retention would delete, so the effect is known before it is switched on.
+    await step("eventsOlderThanPreview", async () => {
+      const bind = dueBindings(RETENTION_PREVIEW_DAYS, nowMs);
+      if (!bind) return;
+      const row = await env.DB.prepare(`SELECT COUNT(*) AS n FROM events WHERE ${DUE_WHERE}`).bind(...bind).first<{ n: number }>();
+      report.previewDays = RETENTION_PREVIEW_DAYS;
+      report.eventsOlderThanPreview = row?.n ?? 0;
+    });
+  }
+
+  await step("orphanPicturesDeleted", () => sweepCommentImages(env, report));
+
+  console.log("housekeeping", JSON.stringify(report));
+  return report;
+}
+
+export default {
+  // The Cron Trigger. Awaited, so the run counts as failed in the dashboard when it throws.
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await housekeeping(env);
+  },
+  fetch(req: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    const path = new URL(req.url).pathname;
+    if (path.startsWith("/api/")) return app.fetch(req, env, ctx);
+    const event = /^\/e\/([^/]+)\/?$/.exec(path);
+    if (event && (req.method === "GET" || req.method === "HEAD")) {
+      let id = event[1];
+      try { id = decodeURIComponent(id); } catch { /* keep as is: it won't match an event */ }
+      // Whatever goes wrong with the tags, the page itself must still open.
+      return eventPage(req, env, id).catch((err) => {
+        console.error(err);
+        return env.ASSETS.fetch(req);
+      });
+    }
+    return env.ASSETS.fetch(req); // anything else: the static app, as before
+  },
+} satisfies ExportedHandler<Env>;
