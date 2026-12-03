@@ -241,6 +241,9 @@ iframe.spotify { width: 100%; border: 0; border-radius: 12px; display: block; ba
 .tracks:empty { display: none; }
 .tracks li { display: flex; align-items: center; gap: 10px; padding: 6px; border-radius: 10px; background: var(--fill, var(--bg)); }
 .tracks li.empty { background: none; }
+/* Songs added by guests: 5 rows show (52px each + 6px gaps), the rest scrolls. */
+.tracks.added-songs { max-height: 284px; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
+.tracks.added-songs li { flex: none; }
 .tracks img, .tracks .cover { width: 40px; height: 40px; border-radius: 6px; flex: none; object-fit: cover; display: grid; place-items: center; background: var(--accent-soft); }
 .track-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.3; }
 .track-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
