@@ -525,6 +525,77 @@ check("missing title -> 400", (await call("/parties", { method: "POST", body: { 
   check("deleting the event still works with a full list", (await call(`/parties/${id}`, { method: "DELETE", token: boss.token })).status === 200 && (await add("Après", boss.token)).status === 404);
 }
 
+// Comments older than the latest 200: the event carries the latest 200 ("commentsMore" says there
+// are older ones) and GET …/comments?before=<seq>&limit= pages back. 250 comments are written
+// straight into the local database, through wrangler dev's local explorer API (as in
+// scripts/smoke-scheduled.mjs): posting them would run into the 20-a-minute limit.
+{
+  const explorer = `${base}/cdn-cgi/local/explorer/api`;
+  const explore = async (path, init) => {
+    const res = await fetch(explorer + path, init).catch(() => null);
+    const data = await res?.json().catch(() => null);
+    return res?.ok && data?.success ? data : null;
+  };
+  const dbId = (await explore("/d1/database"))?.result?.[0]?.uuid;
+  check("the local explorer API is there (needed to seed 250 comments)", !!dbId);
+  const sql = async (text) => (await explore(`/d1/database/${dbId}/raw`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sql: text }) }))?.result?.[0]?.results?.rows;
+  const { eventId, guest: host } = (await call("/parties", { method: "POST", body: { title: "Beaucoup de commentaires", date: "2030-06-01", hostName: "Host" } })).data;
+  const C = `/parties/${eventId}/comments`;
+  const me = (await call(`/parties/${eventId}`, { token: host.token })).data.me;
+  await call(C, { method: "POST", body: { body: "Le tout premier" }, token: host.token });
+  const earlier = (await sql(`SELECT COUNT(*) FROM comments WHERE event_id = '${eventId}'`))?.[0]?.[0];
+  await sql(
+    `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 250)
+     INSERT INTO comments (id, event_id, guest_id, body, created_at)
+     SELECT 'seed' || printf('%04d', i), '${eventId}', '${me.id}', 'Ancien ' || i, datetime('now', '-' || (300 - i) || ' minutes') FROM n ORDER BY i`,
+  );
+  const total = earlier + 250;
+  const full = (await call(`/parties/${eventId}`, { token: host.token })).data;
+  const ascending = (list) => list.every((c, i) => Number.isInteger(c.seq) && (i === 0 || c.seq > list[i - 1].seq));
+  check("the event carries the latest 200 comments, oldest first", full.comments.length === 200 && full.comments[0].body === "Ancien 51" && full.comments.at(-1).body === "Ancien 250" && ascending(full.comments));
+  check("and says older ones exist", full.commentsMore === true && Array.isArray(full.commentRefs));
+  const latest = (await call(C, { token: host.token })).data;
+  check("GET comments without a cursor: the same page", latest.comments.length === 200 && latest.comments[0].id === full.comments[0].id && latest.commentsMore === true);
+
+  const page1 = await call(`${C}?before=${full.comments[0].seq}&limit=30`, { token: host.token });
+  check("the page before the oldest one held", page1.status === 200 && page1.data.comments.length === 30 && page1.data.comments[0].body === "Ancien 21" && page1.data.comments.at(-1).body === "Ancien 50" && page1.data.commentsMore === true);
+  check("same shape as the event's comments", Object.keys(page1.data.comments[0]).sort().join() === Object.keys(full.comments[0]).sort().join());
+  // Page back to the very first comment.
+  const all = [...page1.data.comments, ...full.comments];
+  let more = page1.data.commentsMore;
+  let pages = 0;
+  while (more && pages++ < 20) {
+    const page = (await call(`${C}?before=${all[0].seq}&limit=30`, { token: host.token })).data;
+    all.unshift(...page.comments);
+    more = page.commentsMore;
+  }
+  check("paging back reaches the first comment: every comment once, in order", all.length === total && new Set(all.map((c) => c.id)).size === total && ascending(all) && more === false);
+  check("nothing before the first comment", (await call(`${C}?before=${all[0].seq}`, { token: host.token })).data.comments.length === 0);
+  check("limit is capped at 200", (await call(`${C}?before=${full.comments.at(-1).seq}&limit=5000`, { token: host.token })).data.comments.length === 200);
+  check("a bad cursor or limit -> 400", (await call(`${C}?before=abc`, { token: host.token })).status === 400 && (await call(`${C}?limit=0`, { token: host.token })).status === 400 && (await call(`${C}?before=-3`, { token: host.token })).status === 400);
+  check("older pages need a token", (await call(`${C}?before=${full.comments[0].seq}`)).status === 401);
+  check("reading a page leaves the revision alone", (await call(`/parties/${eventId}?rev=${encodeURIComponent(full.rev)}`, { token: host.token })).data.unchanged === true);
+
+  // Reply to, react to, pin, edit and delete comments that are older than the page.
+  const replied = await call(C, { method: "POST", body: { body: "[reply:seed0003]\nRéponse à un ancien" }, token: host.token });
+  check("a reply to an old comment comes with the comment it quotes", replied.status === 201 && replied.data.comments.length === 200 && replied.data.commentRefs.some((c) => c.id === "seed0003" && c.body === "Ancien 3") && !replied.data.comments.some((c) => c.id === "seed0003"));
+  check("the reply counts in the 200: the page moved on by one", replied.data.comments[0].body === "Ancien 52" && replied.data.commentsMore === true);
+  const liked = await call(`${C}/seed0002/like`, { method: "PUT", body: { liked: true, emoji: "🎉" }, token: host.token });
+  const old = async (id) => (await call(`${C}?before=${all.find((c) => c.id === "seed0010").seq}`, { token: host.token })).data.comments.find((c) => c.id === id);
+  check("reacting to an old comment", liked.status === 200 && (await old("seed0002"))?.likes?.[0]?.emoji === "🎉");
+  const pinned = await call(`${C}/seed0002/pin`, { method: "PUT", body: { pinned: true }, token: host.token });
+  check("pinning an old comment: it comes with the page", pinned.status === 200 && pinned.data.commentRefs.some((c) => c.id === "seed0002" && c.pinned === true) && !pinned.data.comments.some((c) => c.pinned));
+  check("and with the event", (await call(`/parties/${eventId}`, { token: host.token })).data.commentRefs.filter((c) => c.pinned).map((c) => c.id).join() === "seed0002");
+  check("an old page shows it pinned", (await old("seed0002"))?.pinned === true);
+  const edited = await call(`${C}/seed0004`, { method: "PATCH", body: { body: "Ancien 4, modifié" }, token: host.token });
+  const after = await old("seed0004");
+  check("editing an old comment", edited.status === 200 && after?.body === "Ancien 4, modifié" && !!after.editedAt);
+  const deleted = await call(`${C}/seed0003`, { method: "DELETE", token: host.token });
+  check("deleting an old comment: gone from its page, and no longer quoted", deleted.status === 200 && !(await old("seed0003")) && !deleted.data.commentRefs.some((c) => c.id === "seed0003") && (await old("seed0005"))?.body === "Ancien 5");
+  await call(`${C}/seed0002/pin`, { method: "PUT", body: { pinned: false }, token: host.token });
+  check("unpinned: nothing extra comes with the page", (await call(C, { token: host.token })).data.commentRefs.length === 0);
+}
+
 const spa = await fetch(base + `/e/${eventId}`);
 check("event URL serves the app", spa.status === 200 && (await spa.text()).includes("app.js"));
 

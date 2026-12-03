@@ -198,6 +198,9 @@ iframe.spotify { width: 100%; border: 0; border-radius: 12px; display: block; ba
   overflow-y: auto;
 }
 .comments li.empty { background: none; border: none; padding: 0; }
+/* "Voir les commentaires plus anciens", above the oldest comment loaded. */
+.comments li.older { display: flex; justify-content: center; flex: none; padding: 4px 0 8px; background: none; border: none; }
+.comments li.older button:disabled { opacity: 0.6; text-decoration: none; }
 .comments p { margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .mention { color: var(--accent); font-weight: 600; }
 .mention.me { background: var(--accent-soft); border-radius: 4px; padding: 0 2px; }
@@ -254,6 +257,11 @@ iframe.spotify { width: 100%; border: 0; border-radius: 12px; display: block; ba
 .track-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .track-side { flex: none; font-size: 0.85rem; color: var(--muted); max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .add-song { padding: 6px 12px; font-size: 0.85rem; background: #1db954; border-color: #1db954; color: #fff; }
+/* Removing a song: a small trash button at the end of the row (the row stays 52px high). */
+.song-del { flex: none; width: 36px; height: 36px; min-height: 0; padding: 0; border: none; border-radius: 50%; display: grid; place-items: center; background: none; color: var(--muted); }
+.song-del .icon { width: 18px; height: 18px; }
+.song-del:hover, .song-del:focus-visible { color: #e5484d; }
+.song-del:disabled { opacity: 0.5; }
 .connect-box { border: 1px dashed var(--border); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
 .connect-box p { margin: 0; }
 

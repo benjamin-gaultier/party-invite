@@ -1347,7 +1347,7 @@ function renderSpace(eventId, data) {
   const html = spaceHtml(eventId, data, identity);
   app.innerHTML = html;
   if (space?.eventId !== eventId) liveFullAt = Date.now(); // a page that just opened has everything
-  const comments = setupComments(eventId, me, data.comments || [], identity.token, data.guests || []);
+  const comments = setupComments(eventId, me, data, identity.token, data.guests || []);
   space = { eventId, data, token: identity.token, parts: liveParts(html), comments, list: document.getElementById("comments") };
   for (const key of space.parts.keys()) bindLive(key);
   bindFrame();
@@ -1600,6 +1600,7 @@ function bindLive(key) {
   const el = app.querySelector(`[data-live="${key}"]`);
   if (!el) return;
   if (key === "music") setupMusic(eventId, space.data, token);
+  if (key === "songs") setupSongs(eventId, token, el);
   if (key === "photos") setupPhotos(eventId, token);
   if (key === "share") setupShare(eventId, token);
   if (key === "items") setupItems(eventId, token, el);
@@ -1945,18 +1946,29 @@ function musicSection(event, me, spotify = {}) {
       <div data-live="songs">${
         songs.length
           ? `<h3>${t("Ajoutées par les invités")} <span class="count">${songs.length}</span></h3>
-             <ul class="tracks added-songs">${songs.map((song) => trackItem(song, t("par {name}", { name: esc(song.addedBy) }))).join("")}</ul>`
+             <ul class="tracks added-songs">${songs
+               .map((song) =>
+                 trackItem(
+                   song,
+                   t("par {name}", { name: esc(song.addedBy) }),
+                   // Who may remove a song: the guest who added it, or a host (the server checks again).
+                   host || song.guestId === me.id
+                     ? `<button type="button" class="song-del" data-song-del="${esc(song.id)}" aria-label="${esc(t("Retirer « {title} » de la playlist", { title: song.title }))}" title="${esc(t("Retirer"))}">${icon("trash")}</button>`
+                     : "",
+                 ),
+               )
+               .join("")}</ul>`
           : ""
       }</div>
       ${hostControls}
     </section>`;
 }
 
-function trackItem(t, right) {
+function trackItem(t, right, after = "") {
   return `<li>
       ${t.image ? `<img src="${esc(t.image)}" alt="" width="40" height="40" loading="lazy">` : `<span class="cover">${icon("music")}</span>`}
       <span class="track-text"><strong>${esc(t.title)}</strong><span class="muted small">${esc(t.artists)}</span></span>
-      <span class="track-side">${right}</span>
+      <span class="track-side">${right}</span>${after}
     </li>`;
 }
 
@@ -2052,6 +2064,37 @@ function setupMusic(eventId, data, token) {
       // Re-fetch so the song list (and the embedded player) show the new song.
       renderSpace(eventId, await api(`/parties/${eventId}`, { token }));
     });
+  });
+}
+
+// The list of songs added through the app (live block "songs": bound again after each swap).
+// The trash button takes a song out of the playlist: shown to the guest who added it and to hosts.
+function setupSongs(eventId, token, el) {
+  el.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("[data-song-del]");
+    if (!btn || btn.disabled) return;
+    const id = btn.dataset.songDel;
+    const song = (space?.data?.spotify?.songs || []).find((x) => x.id === id);
+    if (!confirm(t("Retirer « {title} » de la playlist ?", { title: song?.title || "" }))) return;
+    btn.disabled = true;
+    let failed = null;
+    try {
+      await api(`/parties/${eventId}/spotify/songs/${encodeURIComponent(id)}`, { method: "DELETE", token });
+      toast(t("Retirée de la playlist"));
+    } catch (err) {
+      failed = err;
+      toast(err.message);
+    }
+    btn.disabled = false;
+    // Re-fetch so the song list (and the embedded player) show the playlist without the song.
+    // After a refusal too when the song is gone (404) or Spotify was disconnected (409).
+    if (failed && ![404, 409].includes(failed.status)) return;
+    try {
+      const fresh = await api(`/parties/${eventId}`, { token });
+      if (space?.eventId === eventId && liveOnScreen()) renderSpace(eventId, fresh);
+    } catch {
+      // the next poll shows it
+    }
   });
 }
 
@@ -2504,7 +2547,7 @@ async function liveTick(full) {
       return;
     }
     if (data.preview) return renderEvent(eventId); // we were removed from the guest list
-    space.comments.update(data.comments || [], data.guests || []);
+    space.comments.update(data, data.guests || []);
     patchSpace(data);
   } catch (err) {
     // Event deleted by the host: say so. Otherwise (offline…) try again next tick.
@@ -2838,6 +2881,24 @@ async function uploadCommentPicture(eventId, token, file) {
   return `[img:${out.id}:${width}x${height}]`;
 }
 
+// ----- older comments -----
+// The event (and so the live poll, and the answer to a post, a reaction…) carries the latest 200
+// comments only: "the window". "Voir les commentaires plus anciens" fetches the pages before it
+// (GET …/comments?before=<seq>&limit=…) and what was loaded is kept here, outside setupComments,
+// so that a redraw of the whole page keeps it too.
+//   floor  seq of the oldest comment loaded: the loaded range is [floor, start of the window[
+//   list   the comments of that range, oldest first
+//   refs   comments those pages quote or pin without holding them (see commentRefs in src/index.ts)
+//   more   older comments exist before `floor`: the button stays
+// Never stale: nothing here is patched by hand. Each time the event changed (a poll that
+// brought new data, the answer to one of my own changes) the whole loaded range is fetched
+// again (refreshOlder: one request per 200 comments), so an old comment that was edited, reacted
+// to or deleted shows as it now is, and a deleted one can't come back. An idle poll
+// ({unchanged: true}) fetches nothing and keeps everything.
+const OLDER_PAGE = 50;
+let olderComments = null; // { eventId, floor, list, refs, more, stale }
+
+// `initial`, and what draw-related functions take: anything with { comments, commentsMore, commentRefs }.
 function setupComments(eventId, me, initial, token, guests) {
   const list = document.getElementById("comments");
   const pinnedBox = document.getElementById("pinned");
@@ -2847,7 +2908,29 @@ function setupComments(eventId, me, initial, token, guests) {
   let lastKey = null;
   // Everyone we can tag: guests, plus authors of comments (in case someone joined since).
   const people = new Map(guests.map((g) => [g.id, g.name]));
-  let currentComments = initial;
+  // The window: what the server last sent. currentComments: the loaded older ones, then the window.
+  let win = { comments: [], more: false, refs: [] };
+  let currentComments = [];
+  let lookup = new Map(); // id -> comment, with the ones that are only quoted or pinned
+  let loadingOlder = false;
+  if (olderComments?.eventId !== eventId) olderComments = null;
+  const setWindow = (payload) => {
+    const next = payload.comments || [];
+    const o = olderComments;
+    if (o && !next.length) olderComments = null; // no comment left at all
+    else if (o) {
+      // The window moved on (new comments): what it no longer holds joins the loaded range.
+      const last = o.list.at(-1)?.seq ?? 0;
+      o.list.push(...win.comments.filter((c) => c.seq > last && c.seq < next[0].seq));
+    }
+    win = { comments: next, more: !!payload.commentsMore, refs: payload.commentRefs || [] };
+  };
+  const merged = () => {
+    const o = olderComments;
+    if (!o || !win.comments.length) return win.comments;
+    return [...o.list.filter((c) => c.seq < win.comments[0].seq), ...win.comments];
+  };
+  const hasOlder = () => (olderComments ? olderComments.more : win.more);
 
   // ----- in-app notifications: who liked my comments or tagged me -----
   // Built from the comments we already poll. "Seen" is the newest server timestamp the
@@ -2868,7 +2951,7 @@ function setupComments(eventId, me, initial, token, guests) {
 
   function updateNotifications(comments) {
     const list = [];
-    const byId = new Map(comments.map((c) => [c.id, c]));
+    const byId = lookup;
     for (const c of comments) {
       const parsed = parseComment(c.body);
       if (c.guestId !== me.id && parsed.replyTo && byId.get(parsed.replyTo)?.guestId === me.id) {
@@ -2939,32 +3022,59 @@ function setupComments(eventId, me, initial, token, guests) {
     li.classList.add("flash");
   });
 
-  const draw = (comments) => {
+  const signature = (c) => c.id + c.name + c.editedAt + (c.pinned ? "📌" : "") + c.body.length + (c.likes || []).map((l) => l.guestId + l.emoji).join("+");
+  // The comments on screen right now, with where each one is: after a redraw the first of them
+  // that is still there is put back at the same place (scroll position kept when older
+  // comments are inserted above, or when one above is deleted).
+  const visibleComments = () => {
+    const box = list.getBoundingClientRect();
+    const top = Math.max(box.top, 0);
+    const bottom = Math.min(box.bottom, innerHeight);
+    const seen = [];
+    for (const li of list.querySelectorAll("li[id^='c-']")) {
+      const r = li.getBoundingClientRect();
+      if (r.top >= bottom) break;
+      if (r.bottom > top) seen.push({ id: li.id, top: r.top });
+    }
+    return seen;
+  };
+
+  const draw = () => {
+    const comments = merged();
     currentComments = comments;
-    // The page's copy of the event stays whole, for redraws that don't fetch anything.
-    if (space?.eventId === eventId && space.data) space.data.comments = comments;
+    const refs = [...win.refs, ...(olderComments?.refs || [])];
+    lookup = new Map([...refs, ...comments].map((c) => [c.id, c]));
+    // The page's copy of the event stays whole (the window, as the server sends it), for redraws that don't fetch anything.
+    if (space?.eventId === eventId && space.data) Object.assign(space.data, { comments: win.comments, commentsMore: win.more, commentRefs: win.refs });
     for (const c of comments) people.set(c.guestId, c.name);
     updateNotifications(comments);
-    const key = comments.map((c) => c.id + c.name + c.editedAt + (c.pinned ? "📌" : "") + c.body.length + (c.likes || []).map((l) => l.guestId + l.emoji).join("+")).join();
+    const older = hasOlder();
+    const key = `${older}${loadingOlder}|${comments.map(signature).join()}|${refs.map(signature).join()}`;
     if (key === lastKey) {
       // Same comments: just refresh the "x min ago" labels.
       for (const el of list.querySelectorAll("[data-at]")) el.textContent = formatAgo(el.dataset.at);
       return;
     }
+    const scrolls = list.scrollHeight > list.clientHeight + 1;
     const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+    const anchors = list.dataset.ready && !(scrolls && nearBottom) ? visibleComments() : [];
     lastKey = key;
     const names = [...people.values()];
-    const byId = new Map(comments.map((c) => [c.id, c]));
+    const byId = lookup;
     // The host's pinned message stays above the wall; tapping it jumps to it.
-    const pinned = comments.find((c) => c.pinned);
+    const pinned = win.comments.find((c) => c.pinned) || win.refs.find((c) => c.pinned) || comments.find((c) => c.pinned);
     pinnedBox.innerHTML = pinned
       ? `<button class="pinned" data-goto-comment="${esc(pinned.id)}">
            <span class="pinned-label">${icon("pinned")} ${t("Épinglé")} · ${esc(pinned.name)}</span>
            <span class="pinned-text">${esc(quoteText(pinned.body))}</span>
          </button>`
       : "";
+    const olderRow = older
+      ? `<li class="older"><button type="button" class="link small" data-older${loadingOlder ? " disabled" : ""}>${loadingOlder ? t("Chargement…") : t("Voir les commentaires plus anciens")}</button></li>`
+      : "";
     list.innerHTML = comments.length
-      ? comments
+      ? olderRow +
+        comments
           .map((c, i) => {
             const { text, gifs, pics, replyTo } = parseComment(c.body);
             const parent = replyTo ? byId.get(replyTo) : null;
@@ -3020,10 +3130,97 @@ function setupComments(eventId, me, initial, token, guests) {
           .join("")
       : `<li class="empty muted small">${t("Pas encore de commentaires. Lancez-vous !")}</li>`;
     if (nearBottom || !list.dataset.ready) list.scrollTop = list.scrollHeight;
+    for (const a of anchors) {
+      const li = document.getElementById(a.id);
+      if (!li) continue;
+      const moved = li.getBoundingClientRect().top - a.top;
+      if (Math.abs(moved) >= 1) {
+        if (list.scrollHeight > list.clientHeight + 1) list.scrollTop += moved;
+        else window.scrollBy(0, moved); // a wall that doesn't scroll by itself
+      }
+      break;
+    }
     list.dataset.ready = "1";
   };
-  draw(initial);
+  setWindow(initial);
+  draw();
   initialNotifs = false;
+
+  // ----- older comments: one page more, and keeping the loaded range fresh (see olderComments) -----
+  const alive = () => space?.eventId === eventId && document.body.contains(list);
+  const commentsPage = (before, limit) => api(`/parties/${eventId}/comments?before=${before}&limit=${limit}`, { token });
+  // One at a time: a page being loaded and a refresh never cross.
+  let olderQueue = Promise.resolve();
+  const queued = (fn) => (olderQueue = olderQueue.then(fn, fn));
+
+  // Loads the page before the oldest comment shown; with `until`, as many pages as it takes
+  // to reach the comment of that seq (tapping a quote of, or the pinned banner for, an old message).
+  const loadOlder = (until = null) =>
+    queued(async () => {
+      loadingOlder = true;
+      draw();
+      try {
+        for (let pages = 0; pages < 25 && hasOlder(); pages++) {
+          const o = olderComments;
+          const before = merged()[0]?.seq;
+          if (!before) break;
+          const page = await commentsPage(before, until == null ? OLDER_PAGE : 200);
+          if (!alive()) return;
+          const got = page.comments || [];
+          olderComments = {
+            eventId,
+            floor: got[0]?.seq ?? o?.floor ?? before,
+            list: [...got, ...(o?.list || [])],
+            refs: [...(page.commentRefs || []), ...(o?.refs || [])],
+            more: !!page.commentsMore,
+            stale: !!o?.stale,
+          };
+          if (until == null || olderComments.floor <= until) break;
+        }
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        loadingOlder = false;
+        if (alive()) draw();
+      }
+    });
+
+  // Fetches the loaded range again, newest page first, down to `floor`.
+  let refreshPending = false;
+  const refreshOlder = () => {
+    if (!olderComments || refreshPending) return;
+    refreshPending = true;
+    queued(async () => {
+      refreshPending = false;
+      const o = olderComments;
+      const first = win.comments[0]?.seq;
+      if (!o || !first || !alive()) return;
+      try {
+        let cursor = first;
+        let fresh = [];
+        const refs = [];
+        let more = false;
+        while (cursor > o.floor) {
+          const page = await commentsPage(cursor, 200);
+          if (!alive()) return;
+          const got = page.comments || [];
+          fresh = [...got.filter((c) => c.seq >= o.floor), ...fresh];
+          refs.push(...(page.commentRefs || []));
+          more = !!page.commentsMore || got.some((c) => c.seq < o.floor);
+          if (!got.length || !page.commentsMore) break;
+          cursor = got[0].seq;
+        }
+        // The window moved while this was loading: the refresh that change asked for does it.
+        if (olderComments !== o || win.comments[0]?.seq !== first) return;
+        olderComments = { eventId, floor: o.floor, list: fresh, refs, more, stale: false };
+        draw();
+      } catch {
+        o.stale = true; // offline…: tried again at the next poll
+      }
+    });
+  };
+  // A page that was redrawn as a whole (renderSpace) starts from what was loaded before.
+  refreshOlder();
 
   // GIFs load after the list is drawn: keep the newest comment in view if we were at the bottom.
   let stickToBottom = true;
@@ -3110,9 +3307,13 @@ function setupComments(eventId, me, initial, token, guests) {
     form.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
   // What one of my own changes answered with: shown, and as fresh as the server (see trackWrite).
-  const drawAnswer = (answer) => {
-    draw(answer.comments);
+  // `removedId`: the comment I just deleted, taken out of the loaded older ones at once.
+  const drawAnswer = (answer, removedId) => {
+    if (removedId && olderComments) olderComments.list = olderComments.list.filter((c) => c.id !== removedId);
+    setWindow(answer);
+    draw();
     keepRev(eventId, answer);
+    refreshOlder();
   };
   const react = async (commentId, emoji) => {
     // Tapping your own reaction again removes it; any other emoji replaces it.
@@ -3120,7 +3321,10 @@ function setupComments(eventId, me, initial, token, guests) {
     const body = mine === emoji ? { liked: false } : { liked: true, emoji };
     drawAnswer(await api(`/parties/${eventId}/comments/${commentId}/like`, { method: "PUT", body, token }));
   };
-  const flashComment = (id) => {
+  const flashComment = async (id) => {
+    // A quoted or pinned message that is older than what is loaded: load up to it first.
+    const known = lookup.get(id);
+    if (!document.getElementById(`c-${id}`) && known?.seq && hasOlder()) await loadOlder(known.seq);
     const target = document.getElementById(`c-${id}`);
     if (!target) return;
     target.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -3215,7 +3419,7 @@ function setupComments(eventId, me, initial, token, guests) {
       if (!confirm(t("Supprimer ce message ?"))) return;
       sheet.close();
       return withBusy(btn, async () => {
-        drawAnswer(await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token }));
+        drawAnswer(await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token }), id);
         toast(t("Message supprimé"));
       });
     }
@@ -3233,6 +3437,7 @@ function setupComments(eventId, me, initial, token, guests) {
       ev.preventDefault();
       return;
     }
+    if (ev.target.closest("[data-older]")) return loadOlder();
     const quoteBtn = ev.target.closest("[data-goto-comment]");
     if (quoteBtn) return flashComment(quoteBtn.dataset.gotoComment);
     const menuBtn = ev.target.closest("[data-menu]");
@@ -3575,12 +3780,17 @@ function setupComments(eventId, me, initial, token, guests) {
 
   // Used by the live updates (see liveTick) and to keep a draft across redraws.
   return {
-    update(comments, guests) {
+    update(payload, guests) {
       for (const g of guests) people.set(g.id, g.name);
-      draw(comments);
+      setWindow(payload);
+      draw();
+      refreshOlder();
     },
     // Same comments, drawn again: the "x min ago" labels move on.
-    refresh: () => draw(currentComments),
+    refresh() {
+      draw();
+      if (olderComments?.stale) refreshOlder();
+    },
     replyTo: () => replyTo,
     editing: () => editing,
     setEdit(id) {

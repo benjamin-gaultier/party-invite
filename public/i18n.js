@@ -123,6 +123,11 @@ export const EN = {
   "Fermer": "Close",
   "Supprimer": "Delete",
   "Retirer": "Remove",
+  "Voir les commentaires plus anciens": "See older comments",
+  "Chargement…": "Loading…",
+  "Retirer « {title} » de la playlist": "Remove “{title}” from the playlist",
+  "Retirer « {title} » de la playlist ?": "Remove “{title}” from the playlist?",
+  "Retirée de la playlist": "Removed from the playlist",
   "Copier": "Copy",
 
   // event page
@@ -605,6 +610,11 @@ export const TR = {
   "Fermer": "Kapat",
   "Supprimer": "Sil",
   "Retirer": "Çıkar",
+  "Voir les commentaires plus anciens": "Daha eski yorumları gör",
+  "Chargement…": "Yükleniyor…",
+  "Retirer « {title} » de la playlist": "“{title}” şarkısını çalma listesinden kaldır",
+  "Retirer « {title} » de la playlist ?": "“{title}” çalma listesinden kaldırılsın mı?",
+  "Retirée de la playlist": "Çalma listesinden kaldırıldı",
   "Copier": "Kopyala",
 
   // event page

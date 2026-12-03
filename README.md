@@ -332,6 +332,16 @@ Setup (once):
    Workers → party-invite → Settings → Variables and Secrets). Without them the
    "Connecter Spotify" button is hidden and the playlist link/embed still works.
 
+**Removing a song**: the guest who added a song, or any host, can take it out of the playlist
+(trash button in "Ajoutées par les invités"; `DELETE /api/parties/:id/spotify/songs/:songId`).
+Only songs added through the app are listed, so songs put in the playlist directly in Spotify
+can't be removed from here. The Worker calls Spotify's "remove playlist items"
+(`DELETE /playlists/{id}/items` with `{"items": [{"uri": "spotify:track:…"}]}`), with the same
+permission as adding. Spotify removes a track by its URI, so every copy of it in the playlist goes:
+the app never adds a track twice, but a copy the host also added by hand in Spotify goes too. A
+track that is already gone from the playlist counts as removed. The song leaves the list only once
+Spotify has said yes; on a refusal or a failure it stays and the person is told why.
+
 Local test without Spotify: `npm run fake-spotify`, then
 `npx wrangler dev --var SPOTIFY_CLIENT_ID:test --var SPOTIFY_CLIENT_SECRET:test --var SPOTIFY_API_URL:http://localhost:8788/v1 --var SPOTIFY_ACCOUNTS_URL:http://localhost:8788`
 and `npm run smoke:spotify`.
@@ -352,6 +362,30 @@ and a toast pops up when something new arrives while the page is open. No phone 
 "Répondre" quotes the comment above the text box; the reply is stored with a first `[reply:ID]` line, shown as a quote you can tap to jump to the original, and notifies its author in the 🔔.
 
 Guests can attach up to 4 photos or GIFs from their phone to a comment (📷, paste or drop). Photos are shrunk in the browser to about 1600px JPEG, and GIFs (4 MB max) are kept as they are so they still move. Files go to the album's R2 bucket under `<event>/c/<id>`, and the comment carries `[img:ID:WxH]` lines, so there is no extra table. Deleting the comment or the event deletes the files.
+
+### Older comments
+
+The event (and so the 8-second poll, and the answer to a post, a reaction, an edit…) carries the
+latest 200 comments, replies included (a reply is a comment like any other). Next to them:
+`commentsMore` (older ones exist; known by reading one row more) and `commentRefs`, the comments
+that page points to without holding them: the pinned one and the messages its replies quote, so
+the pinned banner and the quotes show even when the original is older than the page.
+
+- **Paging back**: `GET /api/parties/:id/comments?before=<seq>&limit=<1–200>` answers the page
+  right before the comment with that `seq`, in the same shape. `seq` is the comment's rowid: it
+  only goes up and a deleted comment leaves a hole, so a cursor stays good whatever is deleted.
+  Reading a page doesn't move the event's revision. No migration.
+- **In the app**: "Voir les commentaires plus anciens" above the oldest comment loads 50 more and
+  keeps the reading position. What was loaded stays in memory (`olderComments` in `public/app.js`),
+  through the live poll and through redraws of the page. Tapping a quote or the pinned banner of a
+  message that isn't loaded loads the pages up to it.
+- **Never stale**: the loaded older comments are not patched one by one. Each time the event
+  changed (a poll that brought new data, the answer to one of the person's own changes) the whole
+  loaded range is fetched again, one request per 200 comments (`refreshOlder`), so an old comment
+  that was edited, reacted to or deleted shows as it now is. An idle poll fetches nothing.
+
+Checks: `npm run smoke` (250 comments written straight into the local database through
+`wrangler dev`'s local explorer API, so that script needs a local server).
 
 GIF search goes through the Worker (`GET /api/parties/:id/gifs?q=`) so the key stays secret.
 Setup: create an app at <https://developers.giphy.com/dashboard/> (API, not SDK) and set its
@@ -441,9 +475,9 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | PUT | `/api/parties/:id/rsvp` | guest | `{status: going \| maybe \| not_going}` |
 | PATCH | `/api/parties/:id/me` | guest | Rename yourself `{name}` |
 | PATCH | `/api/parties/:id` | host | Edit event fields (incl. `theme`, `playlist_url`, `playlist_note`) |
-| GET | `/api/parties/:id/comments` | guest | `{comments}` (latest 200, oldest first) |
-| POST | `/api/parties/:id/comments` | guest | `{body}` → `{comments}` |
-| DELETE | `/api/parties/:id/comments/:commentId` | author or host | → `{comments}` |
+| GET | `/api/parties/:id/comments` | guest | `{comments, commentsMore, commentRefs}`: the latest 200, oldest first; each comment has a `seq`. With `?before=<seq>&limit=<1–200>`: the page right before that comment. See "Older comments" |
+| POST | `/api/parties/:id/comments` | guest | `{body}` → `{comments, commentsMore, commentRefs}` (the latest 200) |
+| DELETE | `/api/parties/:id/comments/:commentId` | author or host | → `{comments, commentsMore, commentRefs}` |
 | POST | `/api/parties/:id/items` | guest | "Who brings what": add `{text}` (1–80 characters) → `{items}`. 409 when the list has 100 items, 429 over 30 a minute |
 | PUT | `/api/parties/:id/items/:itemId/claim` | guest | `{claimed: true}` take a free item (409 when someone else has it), `{claimed: false}` release it (your own claim, or any for a host) → `{items}` |
 | DELETE | `/api/parties/:id/items/:itemId` | adder or host | The adder while nobody else has claimed it, a host always → `{items}` |
@@ -459,6 +493,7 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | DELETE | `/api/parties/:id/spotify` | host | Disconnect Spotify |
 | GET | `/api/parties/:id/spotify/search?q=` | guest | `{tracks}` (10 max) |
 | POST | `/api/parties/:id/spotify/songs` | guest | `{trackId}` → adds to the playlist, `{songs}` |
+| DELETE | `/api/parties/:id/spotify/songs/:songId` | adder or host | Takes a song added through the app out of the playlist → `{songs}`. 404 unknown song, 403 someone else's, 409 Spotify disconnected, 502 when Spotify refuses or fails (the song stays) |
 
 ## Photo album
 

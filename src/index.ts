@@ -49,7 +49,7 @@ type GuestRow = {
   plus_ones?: string; // JSON array of names; missing before migration 0011
 };
 type Rsvp = "going" | "maybe" | "not_going";
-type CommentRow = { id: string; guest_id: string; name: string; body: string; created_at: string; edited_at?: string };
+type CommentRow = { id: string; guest_id: string; name: string; body: string; created_at: string; edited_at?: string; seq: number };
 
 const GUESTS_PER_EVENT = 500;
 const RSVPS: Rsvp[] = ["going", "maybe", "not_going"];
@@ -281,7 +281,7 @@ async function insertGuest(db: D1Database, eventId: string, name: string, isHost
 type Like = { guestId: string; name: string; at: string; emoji: string };
 
 function publicComment(c: CommentRow, likes: Like[] = [], pinned = false) {
-  return { id: c.id, guestId: c.guest_id, name: c.name, body: c.body, createdAt: c.created_at, editedAt: c.edited_at || "", pinned, likes };
+  return { id: c.id, seq: c.seq, guestId: c.guest_id, name: c.name, body: c.body, createdAt: c.created_at, editedAt: c.edited_at || "", pinned, likes };
 }
 
 // Who liked which comment of an event, oldest first. Returns nothing if the
@@ -310,31 +310,50 @@ async function listLikes(db: D1Database, eventId: string): Promise<Map<string, L
   return byComment;
 }
 
-// Latest comments, oldest first. Names come from the guests table so renames show up.
-async function listComments(db: D1Database, eventId: string) {
+// A page of comments, oldest first: the latest COMMENTS_PAGE by default, or the `limit` ones
+// right before the cursor `before`. Names come from the guests table so renames show up.
+// The order and the cursor are the comment's rowid, sent as `seq`: it only goes up, and a
+// deleted comment leaves its place empty, so a cursor stays good whatever is deleted meanwhile.
+// A reply ("[reply:ID]" first line) is a comment like any other: it counts in the page.
+//   comments      the page
+//   commentsMore  true when older comments exist before this page (one row more is read to know)
+//   commentRefs   comments this page points to that are not in it: the pinned one, and the
+//                 messages its replies quote. Same shape; the app shows them as the pinned
+//                 banner and as quotes, not in the list.
+const COMMENTS_PAGE = 200;
+const replyTarget = (body: string) => /^\[reply:([A-Za-z0-9_-]{1,40})\][ \t\r]*(\n|$)/.exec(body)?.[1] || "";
+
+async function listComments(db: D1Database, eventId: string, before: number | null = null, limit = COMMENTS_PAGE) {
   // edited_at and pinned_comment_id come with migration 0010; work without them too.
-  const query = (cols: string) =>
+  const select = (cols: string) =>
+    `SELECT c.id, c.guest_id, g.name, c.body, c.created_at${cols}, c.rowid AS seq
+     FROM comments c JOIN guests g ON g.id = c.guest_id WHERE c.event_id = ?1`;
+  const page = (cols: string) =>
     db
-      .prepare(
-        `SELECT * FROM (
-           SELECT c.id, c.guest_id, g.name, c.body, c.created_at${cols}, c.rowid AS seq
-           FROM comments c JOIN guests g ON g.id = c.guest_id
-           WHERE c.event_id = ? ORDER BY c.rowid DESC LIMIT 200
-         ) ORDER BY seq`,
-      )
-      .bind(eventId)
+      .prepare(`${select(cols)} AND (?2 IS NULL OR c.rowid < ?2) ORDER BY c.rowid DESC LIMIT ?3`)
+      .bind(eventId, before, limit + 1)
       .all<CommentRow>();
-  let results: CommentRow[];
+  let edited = ", c.edited_at";
+  let rows: CommentRow[];
   let pinnedId = "";
   try {
-    results = (await query(", c.edited_at")).results;
+    rows = (await page(edited)).results;
     pinnedId = (await db.prepare("SELECT pinned_comment_id FROM events WHERE id = ?").bind(eventId).first<{ pinned_comment_id: string }>())?.pinned_comment_id || "";
   } catch (err) {
     if (!/no such column/.test(String(err))) throw err;
-    results = (await query("")).results;
+    edited = "";
+    rows = (await page(edited)).results;
   }
+  const commentsMore = rows.length > limit;
+  const results = rows.slice(0, limit).reverse();
+  const inPage = new Set(results.map((c) => c.id));
+  const wanted = [...new Set([pinnedId, ...results.map((c) => replyTarget(c.body))])].filter((id) => id && !inPage.has(id));
+  const refs = wanted.length
+    ? (await db.prepare(`${select(edited)} AND c.id IN (SELECT value FROM json_each(?2)) ORDER BY c.rowid`).bind(eventId, JSON.stringify(wanted)).all<CommentRow>()).results
+    : [];
   const likes = await listLikes(db, eventId);
-  return results.map((c) => publicComment(c, likes.get(c.id), c.id === pinnedId));
+  const pub = (c: CommentRow) => publicComment(c, likes.get(c.id), c.id === pinnedId);
+  return { comments: results.map(pub), commentsMore, commentRefs: refs.map(pub) };
 }
 
 function publicGuest(g: GuestRow, owner: string | null = null) {
@@ -542,7 +561,7 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
     guests: results.map((g) => publicGuest(g, owner)),
     plusOnes: { enabled: max !== null, max: max ?? 0 },
     joining: { locked: await joinLocked(db, event.id) },
-    comments: await listComments(db, event.id),
+    ...(await listComments(db, event.id)), // comments, commentsMore, commentRefs
     items: await listItems(db, event.id),
     spotify: await spotifyStatus(env, event.id),
     gifs: !!env.GIPHY_API_KEY,
@@ -955,7 +974,16 @@ app.post("/mine", async (c) => {
 app.get("/parties/:id/comments", async (c) => {
   const event = await getEvent(c.env.DB, c.req.param("id"));
   await requireGuest(c, event.id);
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  // ?before=<seq of the oldest comment held>&limit=<1 to 200>: the page before that comment.
+  const num = (name: string, fallback: number | null) => {
+    const raw = c.req.query(name);
+    if (raw === undefined || raw === "") return fallback;
+    if (!/^[0-9]{1,15}$/.test(raw) || Number(raw) < 1) throw new HttpError(400, "Paramètre invalide", "Invalid parameter", "Geçersiz parametre");
+    return Number(raw);
+  };
+  const before = num("before", null);
+  const limit = Math.min(num("limit", COMMENTS_PAGE)!, COMMENTS_PAGE);
+  return c.json(await listComments(c.env.DB, event.id, before, limit));
 });
 
 app.post("/parties/:id/comments", async (c) => {
@@ -972,7 +1000,7 @@ app.post("/parties/:id/comments", async (c) => {
   await c.env.DB.prepare("INSERT INTO comments (id, event_id, guest_id, body) VALUES (?, ?, ?, ?)")
     .bind(randomId(9), event.id, me.id, text)
     .run();
-  return c.json({ comments: await listComments(c.env.DB, event.id) }, 201);
+  return c.json(await listComments(c.env.DB, event.id), 201);
 });
 
 // React to a comment with an emoji ({ liked: true, emoji: "😂" }), or remove your
@@ -998,7 +1026,7 @@ app.put("/parties/:id/comments/:commentId/like", async (c) => {
       .bind(commentId, me.id, emoji)
       .run();
   }
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // GIF search for comments, proxied so the GIPHY key stays secret. A comment stores a GIF
@@ -1054,7 +1082,7 @@ app.patch("/parties/:id/comments/:commentId", async (c) => {
   const dropped = before.filter((id) => !kept.has(id));
   c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, dropped, row.guest_id));
   await c.env.DB.prepare("UPDATE comments SET body = ?, edited_at = datetime('now') WHERE id = ?").bind(text, commentId).run();
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // Hosts pin one comment to the top of the wall ({ pinned: true | false }).
@@ -1073,7 +1101,7 @@ app.put("/parties/:id/comments/:commentId/pin", async (c) => {
   )
     .bind(commentId, event.id)
     .run();
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // Authors can delete their own comments; the host can delete any.
@@ -1088,7 +1116,7 @@ app.delete("/parties/:id/comments/:commentId", async (c) => {
   await c.env.DB.prepare("DELETE FROM comments WHERE id = ?").bind(c.req.param("commentId")).run();
   // Pictures attached to the comment live in R2 only: remove them too.
   c.executionCtx.waitUntil(deleteCommentImages(c.env, event.id, commentImageIds(row.body), row.guest_id));
-  return c.json({ comments: await listComments(c.env.DB, event.id) });
+  return c.json(await listComments(c.env.DB, event.id));
 });
 
 // ---------- "Qui apporte quoi ?": the shared list of things to bring ----------
@@ -1941,6 +1969,42 @@ app.post("/parties/:id/spotify/songs", async (c) => {
     .bind(randomId(9), event.id, me.id, trackId, track.title, track.artists, track.image)
     .run();
   return c.json({ songs: await listSongs(c.env.DB, event.id) }, 201);
+});
+
+// Takes a song added through the app out of the playlist: the guest who added it, or a host.
+// Spotify removes a track by its URI, so every copy of it in the playlist goes. The app itself
+// never adds a track twice (UNIQUE (event_id, track_id), and the 409 above), so that only matters
+// when the host also put the same track in the playlist by hand in Spotify: that copy goes too.
+// A track that is no longer in the playlist is a success for Spotify as well (200), so a song
+// someone already removed in Spotify just leaves the list. The row is deleted only once Spotify
+// has said yes: on any refusal or failure the song stays in the list and can be tried again.
+// Uses the same permission as adding (playlist-modify-public / playlist-modify-private).
+app.delete("/parties/:id/spotify/songs/:songId", async (c) => {
+  const event = await getEvent(c.env.DB, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const row = await c.env.DB.prepare("SELECT id, guest_id, track_id FROM song_adds WHERE id = ? AND event_id = ?")
+    .bind(c.req.param("songId"), event.id)
+    .first<{ id: string; guest_id: string; track_id: string }>();
+  if (!row) throw new HttpError(404, "Chanson introuvable", "Song not found", "Şarkı bulunamadı");
+  if (row.guest_id !== me.id && me.is_host !== 1)
+    throw new HttpError(403, "Vous ne pouvez retirer que les chansons que vous avez ajoutées", "You can only remove the songs you added", "Yalnızca kendi eklediğiniz şarkıları kaldırabilirsiniz");
+  if (!spotifyEnabled(c.env)) throw new HttpError(503, "Spotify n'est pas configuré sur ce site", "Spotify isn't set up on this site", "Spotify bu sitede ayarlanmamış");
+  const link = await getLink(c.env, event.id);
+  if (!link)
+    throw new HttpError(409, "Spotify n'est plus connecté. L'hôte doit reconnecter Spotify pour retirer une chanson.", "Spotify is no longer connected. The host needs to reconnect Spotify to remove a song.", "Spotify artık bağlı değil. Şarkı kaldırmak için ev sahibinin Spotify'ı yeniden bağlaması gerekiyor.");
+
+  const removed = await spotifyCall(c.env, link, `/playlists/${link.playlist_id}/items`, {
+    method: "DELETE",
+    body: JSON.stringify({ items: [{ uri: `spotify:track:${row.track_id}` }] }),
+  });
+  if (removed.status === 403)
+    throw new HttpError(502, "Spotify refuse le retrait. L'hôte doit reconnecter Spotify avec le compte propriétaire de la playlist.", "Spotify refused to remove it. The host needs to reconnect Spotify with the account that owns the playlist.", "Spotify şarkıyı kaldırmayı reddetti. Ev sahibinin Spotify'ı çalma listesinin sahibi olan hesapla yeniden bağlaması gerekiyor.");
+  if (!removed.ok) {
+    console.error("spotify remove error", removed.status);
+    throw new HttpError(502, "Spotify n'a pas pu retirer la chanson, réessayez", "Spotify couldn't remove the song, try again", "Spotify şarkıyı kaldıramadı, tekrar deneyin");
+  }
+  await c.env.DB.prepare("DELETE FROM song_adds WHERE id = ?").bind(row.id).run();
+  return c.json({ songs: await listSongs(c.env.DB, event.id) });
 });
 
 // ---------- add to calendar (.ics) ----------

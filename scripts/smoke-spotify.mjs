@@ -72,6 +72,68 @@ check("unknown track -> 400", (await call(`/parties/${eventId}/spotify/songs`, {
 check("bad track id -> 400", (await call(`/parties/${eventId}/spotify/songs`, { method: "POST", body: { trackId: "../me" }, token: guest.token })).status === 400);
 check("songs need a token", (await call(`/parties/${eventId}/spotify/search?q=x`)).status === 401);
 
+// Removing a song: the guest who added it, or a host.
+{
+  const songs = `/parties/${eventId}/spotify/songs`;
+  const uri = (id) => `spotify:track:${id}`;
+  const PIAF = "4uLU6hMCjMI75M1A2tKUQC";
+  const STROMAE = "1h2xVEoJORqrg71HocgqXd";
+  const playlist = async () => (await fetch(fake + "/__added")).json();
+  const removals = async () => (await fetch(fake + "/__removed")).json();
+  const listed = async (token = host.token) => (await call(`/parties/${eventId}`, { token })).data.spotify.songs;
+  const other = (await call(`/parties/${eventId}/join`, { method: "POST", body: { name: "Zoé" } })).data.guest;
+  const piaf = add.data.songs[0];
+  check("a song carries its id and who added it", !!piaf.id && piaf.guestId === guest.id && piaf.trackId === PIAF);
+  check("removing needs a token", (await call(`${songs}/${piaf.id}`, { method: "DELETE" })).status === 401);
+  check("another guest cannot remove it -> 403", (await call(`${songs}/${piaf.id}`, { method: "DELETE", token: other.token })).status === 403);
+  check("unknown song -> 404", (await call(`${songs}/nope`, { method: "DELETE", token: host.token })).status === 404);
+  const elsewhere = (await call("/parties", { method: "POST", body: { title: "Ailleurs", date: "2030-06-01", hostName: "Camille" } })).data;
+  check("a song can't be removed through another event -> 404", (await call(`/parties/${elsewhere.eventId}/spotify/songs/${piaf.id}`, { method: "DELETE", token: elsewhere.guest.token })).status === 404);
+  check("nothing was removed by those", (await listed()).length === 1 && (await removals()).length === 0 && (await playlist()).includes(uri(PIAF)));
+
+  // Spotify fails: the song stays, in the list and in the playlist.
+  await fetch(fake + "/__fail-remove?status=500");
+  const failedRemoval = await call(`${songs}/${piaf.id}`, { method: "DELETE", token: guest.token });
+  check("Spotify failure -> 502 with a message", failedRemoval.status === 502 && /Spotify/.test(failedRemoval.data?.error || ""));
+  check("and the song is kept", (await listed()).some((s) => s.id === piaf.id) && (await playlist()).includes(uri(PIAF)));
+  await fetch(fake + "/__fail-remove?status=403");
+  const refused = await call(`${songs}/${piaf.id}`, { method: "DELETE", token: guest.token });
+  check("Spotify refusal (403) -> 502, song kept", refused.status === 502 && (await listed()).some((s) => s.id === piaf.id));
+
+  // The guest who added it removes it.
+  let before = (await poll()).rev;
+  check("idle before the removal", (await poll(before, host.token)).unchanged === true);
+  const gone = await call(`${songs}/${piaf.id}`, { method: "DELETE", token: guest.token });
+  check("the guest who added a song removes it", gone.status === 200 && Array.isArray(gone.data.songs) && gone.data.songs.length === 0);
+  check("Spotify was asked to remove that track", (await removals()).join() === uri(PIAF) && !(await playlist()).includes(uri(PIAF)));
+  {
+    const seen = await poll(before, host.token);
+    check("a removal shows on the host's next poll", seen.spotify?.songs?.length === 0 && seen.rev !== before);
+  }
+  check("removing it again -> 404", (await call(`${songs}/${piaf.id}`, { method: "DELETE", token: guest.token })).status === 404);
+  const again = await call(songs, { method: "POST", body: { trackId: PIAF }, token: guest.token });
+  check("a removed song can be added again", again.status === 201 && again.data.songs.length === 1 && (await playlist()).includes(uri(PIAF)));
+
+  // A host removes a guest's song; a guest cannot remove the host's.
+  const hostSong = (await call(songs, { method: "POST", body: { trackId: STROMAE }, token: host.token })).data.songs.find((s) => s.trackId === STROMAE);
+  check("guest cannot remove the host's song", (await call(`${songs}/${hostSong.id}`, { method: "DELETE", token: guest.token })).status === 403);
+  const byHost = await call(`${songs}/${again.data.songs[0].id}`, { method: "DELETE", token: host.token });
+  check("a host removes a guest's song", byHost.status === 200 && byHost.data.songs.map((s) => s.trackId).join() === STROMAE);
+  check("only that track left the playlist", (await playlist()).join() === uri(STROMAE));
+
+  // Already gone from the playlist (removed by hand in Spotify): still a success.
+  await fetch(`${fake}/v1/playlists/newplaylist123/items`, { method: "DELETE", headers: { Authorization: "Bearer tok" }, body: JSON.stringify({ items: [{ uri: uri(STROMAE) }] }) });
+  const absent = await call(`${songs}/${hostSong.id}`, { method: "DELETE", token: host.token });
+  check("a track already absent from the playlist is removed from the list", absent.status === 200 && absent.data.songs.length === 0);
+
+  // Spotify disconnected: a clear refusal, the song stays.
+  const kept = (await call(songs, { method: "POST", body: { trackId: PIAF }, token: guest.token })).data.songs[0];
+  await call(`/parties/${eventId}/spotify`, { method: "DELETE", token: host.token });
+  const unlinked = await call(`${songs}/${kept.id}`, { method: "DELETE", token: guest.token });
+  check("removing while Spotify is disconnected -> 409 with a message", unlinked.status === 409 && /Spotify/.test(unlinked.data?.error || ""));
+  check("reconnecting brings the list back, with the song", (await connect(eventId, host.token)).endsWith("spotify=connected") && (await listed()).some((s) => s.id === kept.id));
+}
+
 // An existing playlist owned by someone else is refused.
 const { data: other } = await call("/parties", {
   method: "POST",
