@@ -1391,7 +1391,7 @@ function spaceHtml(eventId, data, identity) {
   const locked = !!data.joining?.locked; // the host closed the event to new guests
 
   return `
-    <nav class="topbar"><a href="/mes-evenements">← ${t("Mes événements")}</a><span class="topbar-right"><span class="hello">${avatar(me.name, "sm")} <span>${t("Salut {name}", { name: esc(me.name) })}</span></span>${langSwitch()}<button class="bell" id="bell" aria-expanded="false" aria-label="${esc(t("Notifications"))}">${icon("bell")}<span class="bell-count" id="bell-count" hidden></span></button></span></nav>
+    <nav class="topbar"><a href="/mes-evenements">← ${t("Mes événements")}</a><span class="topbar-right"><button type="button" class="hello" id="rename" aria-label="${esc(t("Changer mon prénom"))}" title="${esc(t("Changer mon prénom"))}">${avatar(me.name, "sm")} <span class="hello-name">${t("Salut {name}", { name: esc(me.name) })}</span>${icon("pencil")}</button>${langSwitch()}<button class="bell" id="bell" aria-expanded="false" aria-label="${esc(t("Notifications"))}">${icon("bell")}<span class="bell-count" id="bell-count" hidden></span></button></span></nav>
     <div class="notif-panel card" id="notif-panel" hidden></div>
 
     ${live("hero", eventHero(
@@ -1515,7 +1515,7 @@ function spaceHtml(eventId, data, identity) {
       </form>
     </section>
 
-    <p class="center small self-links"><button class="link" id="rename">${t("Changer mon prénom")}</button><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button><a class="link" href="/confidentialite">${t("Confidentialité")}</a></p>
+    <p class="center small self-links"><button class="link" id="personal-link">${icon("lock")} ${t("Mon lien personnel")}</button><a class="link" href="/confidentialite">${t("Confidentialité")}</a></p>
 
     ${
       me.isHost

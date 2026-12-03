@@ -1000,7 +1000,12 @@ body.has-bg .topbar.lang-only .lang-switch { background: var(--card); }
 .topbar .topbar-right { min-width: 0; }
 .topbar .hello { min-width: 0; }
 .topbar .bell { flex: none; }
-.topbar .hello > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar .hello-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The greeting is the rename button: tap your name (or its pencil) to change it. */
+button.hello { background: none; border: none; padding: 0; min-height: 38px; border-radius: 8px; font: inherit; color: var(--muted); }
+.hello > .icon { width: 0.95em; height: 0.95em; opacity: 0.75; }
+button.hello:hover, button.hello:focus-visible { color: var(--accent); }
+button.hello:hover > .icon, button.hello:focus-visible > .icon { opacity: 1; }
 
 /* ---------- "Qui apporte quoi ?": the shared list of things to bring ---------- */
 .items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
