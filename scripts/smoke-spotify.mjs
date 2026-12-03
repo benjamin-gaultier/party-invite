@@ -27,9 +27,9 @@ async function connect(eventId, token, sameBrowser = true) {
   return (await fetch(toCallback, { redirect: "manual", headers: sameBrowser ? { Cookie: cookie } : {} })).headers.get("location");
 }
 
-const { data: created } = await call("/parties", { method: "POST", body: { title: "Soirée", date: "2030-06-01", hostName: "Banu" } });
+const { data: created } = await call("/parties", { method: "POST", body: { title: "Soirée", date: "2030-06-01", hostName: "Camille" } });
 const { eventId, guest: host } = created;
-const { data: joined } = await call(`/parties/${eventId}/join`, { method: "POST", body: { name: "Benji" } });
+const { data: joined } = await call(`/parties/${eventId}/join`, { method: "POST", body: { name: "Max" } });
 const guest = joined.guest;
 
 let full = (await call(`/parties/${eventId}`, { token: guest.token })).data;
@@ -43,12 +43,12 @@ const landed = await connect(eventId, host.token);
 check("callback lands back on the event", landed === `/e/${eventId}?spotify=connected`);
 full = (await call(`/parties/${eventId}`, { token: guest.token })).data;
 check("connected, playlist created and linked", full.spotify.connected && full.event.playlist_url === "https://open.spotify.com/playlist/newplaylist123");
-check("account name shown", full.spotify.accountName === "Banu");
+check("account name shown", full.spotify.accountName === "Camille");
 
 const search = await call(`/parties/${eventId}/spotify/search?q=piaf`, { token: guest.token });
 check("guest searches songs", search.data.tracks?.[0]?.title === "La Vie en rose" && search.data.tracks[0].artists === "Édith Piaf");
 const add = await call(`/parties/${eventId}/spotify/songs`, { method: "POST", body: { trackId: "4uLU6hMCjMI75M1A2tKUQC" }, token: guest.token });
-check("guest adds a song", add.status === 201 && add.data.songs[0].addedBy === "Benji");
+check("guest adds a song", add.status === 201 && add.data.songs[0].addedBy === "Max");
 const sent = await (await fetch(fake + "/__added")).json();
 check("song was sent to the Spotify playlist", sent.includes("spotify:track:4uLU6hMCjMI75M1A2tKUQC"));
 check("same song twice -> 409", (await call(`/parties/${eventId}/spotify/songs`, { method: "POST", body: { trackId: "4uLU6hMCjMI75M1A2tKUQC" }, token: guest.token })).status === 409);
@@ -59,7 +59,7 @@ check("songs need a token", (await call(`/parties/${eventId}/spotify/search?q=x`
 // An existing playlist owned by someone else is refused.
 const { data: other } = await call("/parties", {
   method: "POST",
-  body: { title: "Autre", date: "2030-06-01", hostName: "Banu", playlist_url: "https://open.spotify.com/playlist/someoneelse1" },
+  body: { title: "Autre", date: "2030-06-01", hostName: "Camille", playlist_url: "https://open.spotify.com/playlist/someoneelse1" },
 });
 check("playlist owned by another account -> not_owner", (await connect(other.eventId, other.guest.token)).endsWith("spotify=not_owner"));
 

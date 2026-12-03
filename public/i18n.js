@@ -44,7 +44,7 @@ export const EN = {
   "Créez un événement, partagez un lien. Les invités rejoignent avec leur prénom, sans appli ni compte.":
     "Create an event, share a link. Guests join with their name, no app or account needed.",
   "C'est quoi l'occasion ?": "What's the occasion?",
-  "L'anniversaire de Banu": "Banu's birthday",
+  "Soirée d'anniversaire": "Birthday party",
   "Créer l'événement et obtenir le lien": "Create the event and get the link",
 
   // my events

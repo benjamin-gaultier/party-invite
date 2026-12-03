@@ -942,7 +942,7 @@ function renderHome() {
 
     <form id="create" class="card stack" autocomplete="off">
       <label>${t("C'est quoi l'occasion ?")}
-        <input name="title" required maxlength="120" placeholder="${esc(t("L'anniversaire de Banu"))}">
+        <input name="title" required maxlength="120" placeholder="${esc(t("Soirée d'anniversaire"))}">
       </label>
       <div class="row">
         <label>${t("Date")} <input name="date" type="date" required min="${today}"></label>
@@ -3091,7 +3091,7 @@ function setupComments(eventId, me, initial, token, guests) {
     grid.addEventListener("click", (ev) => {
       const btn = ev.target.closest("[data-gif]");
       if (!btn) return;
-      // The GIF goes out with whatever is typed, e.g. "@Banu trop bien" + GIF.
+      // The GIF goes out with whatever is typed, e.g. "@Sam trop bien" + GIF.
       const text = textarea.value.trim();
       withBusy(btn, () => send((text ? text + "\n" : "") + `[gif:${btn.dataset.gif}]`));
     });
