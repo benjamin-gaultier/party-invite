@@ -143,6 +143,18 @@ check("like needs a token", (await call(`/parties/${eventId}/comments/${target.i
   const pc = posted.data.comments.at(-1);
   await call(`/parties/${eventId}/comments/${pc.id}`, { method: "DELETE", token: guest.token });
   check("deleting the comment deletes the picture", (await fetch(`${base}/api/parties/${eventId}/comment-images/${upData.id}`)).status === 404);
+
+  // A picture belongs to whoever uploaded it: nobody else can put it in a comment, so
+  // nobody else can get it deleted.
+  const mine = await (await fetch(`${base}/api/parties/${eventId}/comment-images`, { method: "POST", headers: { Authorization: `Bearer ${guest.token}`, "Content-Type": "image/jpeg" }, body: jpeg })).json();
+  await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `[img:${mine.id}:800x600]` }, token: guest.token });
+  const stolen = await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: `[img:${mine.id}:1x1]` }, token: host.token });
+  check("cannot post someone else's picture", stolen.status === 400);
+  const own = await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: "à moi" }, token: host.token });
+  const edited = await call(`/parties/${eventId}/comments/${own.data.comments.at(-1).id}`, { method: "PATCH", body: { body: `[img:${mine.id}:1x1]` }, token: host.token });
+  check("cannot edit someone else's picture in", edited.status === 400);
+  check("unknown picture rejected", (await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: "[img:doesnotexist1:1x1]" }, token: guest.token })).status === 400);
+  check("the picture is still there", (await fetch(`${base}/api/parties/${eventId}/comment-images/${mine.id}`)).status === 200);
 }
 
 // GIFs: only when the Worker has a GIPHY key (run with scripts/fake-giphy.mjs to test them).
@@ -176,6 +188,10 @@ check("join preview knows the background", (await call(`/parties/${eventId}`)).d
 check("second upload bumps version", (await (await putBg(host.token)).json()).event.background_version === 2);
 const bgDel = await call(`/parties/${eventId}/background`, { method: "DELETE", token: host.token });
 check("host removes background", bgDel.data.event?.background_version === 0 && (await fetch(`${base}/api/parties/${eventId}/background`)).status === 404);
+check("preview shows no background", (await call(`/parties/${eventId}`)).data.preview?.background_version === 0);
+// The first two pictures used ?v=1 and ?v=2, which browsers cache for a year.
+check("a new picture after removal gets a new URL", (await (await putBg(host.token)).json()).event.background_version === 3);
+await call(`/parties/${eventId}/background`, { method: "DELETE", token: host.token });
 
 // Co-hosts
 check("guest cannot add a co-host", (await call(`/parties/${eventId}/guests/${host.id}/host`, { method: "PUT", body: { isHost: false }, token: guest.token })).status === 403);
@@ -230,7 +246,10 @@ check("token does not work on another event", !!cross.data.preview);
   await call(`/parties/${eventId}/comments`, { method: "POST", body: { body: "bye" }, token: extra.token });
   const gone = await call(`/parties/${eventId}/guests/${extra.id}`, { method: "DELETE", token: host.token });
   check("host removes a guest", gone.status === 200 && !gone.data.guests.some((g) => g.id === extra.id) && !gone.data.comments.some((c) => c.body === "bye"));
-  check("removed guest's link asks to join again", !!(await call(`/parties/${eventId}`, { token: extra.token })).data.preview);
+  const kicked = await call(`/parties/${eventId}`, { token: extra.token });
+  check("removed guest's link shows they were removed", kicked.data.preview?.removed === true);
+  check("removed guest cannot join again from the same browser", (await call(`/parties/${eventId}/join`, { method: "POST", body: { name: "Extra" }, token: extra.token })).status === 403);
+  check("other visitors are not marked removed", (await call(`/parties/${eventId}`)).data.preview?.removed === false);
   check("removing twice -> 404", (await call(`/parties/${eventId}/guests/${extra.id}`, { method: "DELETE", token: host.token })).status === 404);
 }
 
@@ -243,8 +262,15 @@ check("my events rejects bad body", (await call("/mine", { method: "POST", body:
 check("guest cannot delete event", (await call(`/parties/${eventId}`, { method: "DELETE", token: guest.token })).status === 403);
 check("delete without token rejected", (await call(`/parties/${eventId}`, { method: "DELETE" })).status === 401);
 await call(`/parties/${eventId}/guests/${guest.id}/host`, { method: "PUT", body: { isHost: true }, token: host.token });
-const removed = await call(`/parties/${eventId}`, { method: "DELETE", token: guest.token });
-check("co-host deletes event", removed.status === 200 && removed.data.deleted === true);
+// The creator stays in charge: a co-host can't demote or remove them, or delete the event.
+const asCoHost = (await call(`/parties/${eventId}`, { token: guest.token })).data;
+check("creator is marked owner", asCoHost.guests.find((g) => g.id === host.id)?.isOwner === true && asCoHost.me.isOwner === false);
+check("co-host cannot demote the creator", (await call(`/parties/${eventId}/guests/${host.id}/host`, { method: "PUT", body: { isHost: false }, token: guest.token })).status === 403);
+check("co-host cannot remove the creator", (await call(`/parties/${eventId}/guests/${host.id}`, { method: "DELETE", token: guest.token })).status === 403);
+check("co-host cannot merge the creator away", (await call(`/parties/${eventId}/guests/${host.id}?into=${guest.id}`, { method: "DELETE", token: guest.token })).status === 403);
+check("co-host cannot delete event", (await call(`/parties/${eventId}`, { method: "DELETE", token: guest.token })).status === 403);
+const removed = await call(`/parties/${eventId}`, { method: "DELETE", token: host.token });
+check("creator deletes event", removed.status === 200 && removed.data.deleted === true);
 check("deleted event -> 404", (await call(`/parties/${eventId}`, { token: host.token })).status === 404);
 check("deleted event gone from my events", (await call("/mine", { method: "POST", body: { tokens: [host.token, guest.token] } })).data.events?.length === 0);
 check("other event untouched", (await call(`/parties/${otherEvent.data.eventId}`, { token: otherEvent.data.guest.token })).data.event?.title === "Other");
@@ -260,6 +286,15 @@ check("missing title -> 400", (await call("/parties", { method: "POST", body: { 
   check("future event preview is open", (await call(`/parties/${otherEvent.data.eventId}`)).data.preview?.closed === false);
   check("joining a past event rejected", (await call(`/parties/${pastId}/join`, { method: "POST", body: { name: "Late" } })).status === 403);
   check("host of a past event still gets in", (await call(`/parties/${pastId}`, { token: past.data.guest.token })).data.me?.name === "H");
+}
+
+// Security headers
+{
+  const page = await fetch(base + "/e/whatever");
+  const csp = page.headers.get("content-security-policy") || "";
+  check("pages send a Content-Security-Policy", csp.includes("script-src 'self'") && csp.includes("frame-ancestors 'none'"));
+  const apiRes = await fetch(base + "/api/parties/nope");
+  check("API sends nosniff and no-framing headers", apiRes.headers.get("x-content-type-options") === "nosniff" && apiRes.headers.get("x-frame-options") === "DENY");
 }
 
 const spa = await fetch(base + `/e/${eventId}`);
