@@ -438,7 +438,8 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
 
 // ---------- routes ----------
 
-// Security headers for every API response (the pages get theirs from public/_headers).
+// Security headers for every API response (the pages get theirs from public/_headers,
+// event pages included: see eventPage).
 app.use("*", async (c, next) => {
   await next();
   c.res.headers.set("X-Content-Type-Options", "nosniff");
@@ -1653,4 +1654,141 @@ app.onError((err, c) => {
   return c.json({ error: say(c, "Une erreur est survenue", "Something went wrong", "Bir hata oluştu") }, 500);
 });
 
-export default app;
+// ---------- link previews (Open Graph) for /e/<event id> ----------
+// Chat apps (WhatsApp, iMessage, Instagram…) read the tags from the HTML without running the
+// app, so the Worker answers /e/* itself (`run_worker_first` in wrangler.jsonc): it takes the
+// usual shell (public/index.html) from the assets binding and fills in the tags that are
+// already there. Only what the join screen shows to anyone with the link goes in: title, date,
+// time, host name and background picture. The headers of the shell (public/_headers) are kept.
+
+type PageLang = "fr" | "en" | "tr";
+const SITE_NAME = "Party Invite";
+const OG_LOCALES: Record<PageLang, string> = { fr: "fr_FR", en: "en_GB", tr: "tr_TR" };
+
+// Crawlers don't send the app's `X-Lang`: French unless `Accept-Language` puts English or
+// Turkish ahead of French (highest q wins, the first listed on a tie).
+function pageLang(req: Request): PageLang {
+  const asked = req.headers.get("X-Lang");
+  if (asked === "en" || asked === "tr" || asked === "fr") return asked;
+  let best: PageLang = "fr";
+  let bestQ = 0;
+  for (const part of (req.headers.get("Accept-Language") || "").split(",")) {
+    const [tag, ...params] = part.trim().toLowerCase().split(";");
+    const lang = tag.split("-")[0];
+    if (lang !== "fr" && lang !== "en" && lang !== "tr") continue;
+    const qParam = params.map((p) => p.trim()).find((p) => p.startsWith("q="));
+    const q = qParam ? Number(qParam.slice(2)) : 1;
+    if (q > bestQ) [best, bestQ] = [lang, q]; // NaN and 0 never win
+  }
+  return best;
+}
+
+// "samedi 1 juin 2030 · 20:00", like formatWhen in public/app.js. The stored date and time are
+// already Paris wall-clock values, so they are formatted as they are (UTC in, UTC out).
+function formatWhen(date: string, time: string, lang: PageLang): string {
+  const [y, m, d] = date.split("-").map(Number);
+  if (!y || !m || !d) return "";
+  const day = new Intl.DateTimeFormat(lang, {
+    timeZone: "UTC",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: Number(todayInParis().slice(0, 4)) === y ? undefined : "numeric",
+  }).format(new Date(Date.UTC(y, m - 1, d)));
+  if (!/^\d{1,2}:\d{2}/.test(time || "")) return day;
+  const [hh, mm] = time.split(":").map(Number);
+  const hour = new Intl.DateTimeFormat(lang, { timeZone: "UTC", hour: "numeric", minute: "2-digit" }).format(new Date(Date.UTC(2000, 0, 1, hh, mm)));
+  return `${day} · ${hour}`;
+}
+
+type PageTags = { title: string; ogTitle: string; description: string; url: string; image: string; imageSize: boolean; lang: PageLang };
+
+// Tags for one event, or null when there is no such event (or the database can't be read).
+async function eventTags(env: Env, id: string, origin: string, lang: PageLang): Promise<PageTags | null> {
+  try {
+    const event = await env.DB.prepare("SELECT id, title, date, time, MAX(background_version, 0) AS background_version FROM events WHERE id = ?")
+      .bind(id)
+      .first<{ id: string; title: string; date: string; time: string; background_version: number }>();
+    if (!event) return null;
+    const hosts = await env.DB.prepare("SELECT name FROM guests WHERE event_id = ? AND is_host = 1 ORDER BY created_at").bind(event.id).all<{ name: string }>();
+    const names = hosts.results.map((h) => h.name).join({ fr: " et ", en: " and ", tr: " ve " }[lang]);
+    const by = names && { fr: `Invitation de ${names}`, en: `Invitation from ${names}`, tr: `Davet eden: ${names}` }[lang];
+    const fallback = { fr: "Vous êtes invité·e !", en: "You're invited!", tr: "Davetlisiniz!" }[lang];
+    return {
+      title: `${event.title} · ${SITE_NAME}`,
+      ogTitle: event.title,
+      description: [formatWhen(event.date, event.time, lang), by].filter(Boolean).join(" — ") || fallback,
+      url: `${origin}/e/${encodeURIComponent(event.id)}`,
+      // The background picture is public (GET /api/parties/:id/background); ?v= changes with the picture.
+      image: event.background_version ? `${origin}/api/parties/${encodeURIComponent(event.id)}/background?v=${event.background_version}` : `${origin}${DEFAULT_SHARE_IMAGE}`,
+      imageSize: !event.background_version, // only the default picture's size is known
+      lang,
+    };
+  } catch (err) {
+    console.error(err);
+    return null;
+  }
+}
+
+const DEFAULT_SHARE_IMAGE = "/share.png"; // 1200×630, see public/index.html
+
+async function eventPage(req: Request, env: Env, id: string): Promise<Response> {
+  const url = new URL(req.url);
+  // The shell with its headers from public/_headers. A fresh GET: no conditional headers, no cookies.
+  const shell = await env.ASSETS.fetch(new Request(new URL("/", url), { headers: { Accept: "text/html" } }));
+  if (!shell.ok || !(shell.headers.get("Content-Type") || "").includes("text/html")) return shell;
+
+  const lang = pageLang(req);
+  const tags = await eventTags(env, id, url.origin, lang);
+  // Titles and names are typed by people: everything is escaped here and inserted as ready HTML,
+  // so nothing can break out of its attribute or tag.
+  const esc = (text: string) => text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch] ?? "&#39;");
+  const og = (property: string, value: string) => ({
+    element: (el: Element) => void el.replace(`<meta property="${property}" content="${esc(value)}">`, { html: true }),
+  });
+  let rewriter = new HTMLRewriter()
+    // Event links are private: keep them out of search engines (preview crawlers don't mind).
+    .on("head", { element: (el) => void el.append('<meta name="robots" content="noindex">\n', { html: true }) })
+    .on('meta[property="og:image"]', og("og:image", tags?.image ?? `${url.origin}${DEFAULT_SHARE_IMAGE}`))
+    .on('meta[property="og:url"]', og("og:url", tags?.url ?? `${url.origin}/`));
+  if (tags) {
+    rewriter = rewriter
+      .on("title", { element: (el) => void el.setInnerContent(esc(tags.title), { html: true }) })
+      .on('meta[name="description"]', {
+        element: (el) => void el.replace(`<meta name="description" content="${esc(tags.description)}">`, { html: true }),
+      })
+      .on('meta[property="og:title"]', og("og:title", tags.ogTitle))
+      .on('meta[property="og:description"]', og("og:description", tags.description))
+      .on('meta[property="og:locale"]', og("og:locale", OG_LOCALES[tags.lang]));
+    if (!tags.imageSize) {
+      rewriter = rewriter
+        .on('meta[property="og:image:width"]', { element: (el) => void el.remove() })
+        .on('meta[property="og:image:height"]', { element: (el) => void el.remove() });
+    }
+  }
+  const res = rewriter.transform(shell);
+  const headers = new Headers(res.headers); // keeps the CSP and friends
+  headers.delete("ETag"); // the shell's ETag doesn't describe this page
+  headers.delete("Content-Length");
+  headers.set("Cache-Control", "no-cache"); // title edits and app updates show up at once
+  headers.set("Vary", "Accept-Language, X-Lang");
+  return new Response(req.method === "HEAD" ? null : res.body, { status: 200, headers });
+}
+
+export default {
+  fetch(req: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+    const path = new URL(req.url).pathname;
+    if (path.startsWith("/api/")) return app.fetch(req, env, ctx);
+    const event = /^\/e\/([^/]+)\/?$/.exec(path);
+    if (event && (req.method === "GET" || req.method === "HEAD")) {
+      let id = event[1];
+      try { id = decodeURIComponent(id); } catch { /* keep as is: it won't match an event */ }
+      // Whatever goes wrong with the tags, the page itself must still open.
+      return eventPage(req, env, id).catch((err) => {
+        console.error(err);
+        return env.ASSETS.fetch(req);
+      });
+    }
+    return env.ASSETS.fetch(req); // anything else: the static app, as before
+  },
+} satisfies ExportedHandler<Env>;

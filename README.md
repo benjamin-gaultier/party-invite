@@ -18,7 +18,9 @@ the host can close the event to new guests at any time ("Fermer l'événement au
 a personal link ("Mon lien personnel", at the bottom of the event page) that opens the event as you on another phone or browser, also after the party is over,
 app in French, English and Turkish (FR / EN / TR switch), host-chosen colors and background picture via floating organizer-only buttons (resized in the browser, stored in D1).
 
-**Next:** shared checklist/notes, link previews and polish.
+link previews in chat apps (the event's title, date, host and picture when the link is pasted in WhatsApp, iMessage, Instagram…).
+
+**Next:** shared checklist/notes and polish.
 
 ## Languages
 
@@ -50,7 +52,9 @@ app creates) stays in French.
 ## Stack
 
 - **Cloudflare Workers** with static assets: `src/index.ts` (Hono) serves `/api/*`,
-  everything else is the single-page app in `public/` (plain JS, no build step).
+  everything else is the single-page app in `public/` (plain JS, no build step). The Worker
+  also answers `/e/*` (both are listed in `run_worker_first` in `wrangler.jsonc`), only to fill
+  in the link-preview tags of the same `index.html`: see "Link previews" below.
 - **Cloudflare D1** (SQLite) for events and guests: `migrations/`.
 - **Identity:** joining returns a random token. The browser keeps it in `localStorage`
   and sends it as `Authorization: Bearer …`; the server stores only its SHA-256 hash.
@@ -66,6 +70,38 @@ app creates) stays in French.
   or "you were removed" screen shows. It works after the party is over, since a token stays valid.
   Anyone holding the link can act as that guest, and there is no way yet to cancel one short of the
   host removing the guest.
+
+## Link previews (Open Graph)
+
+Chat apps read a pasted link's preview from the HTML, without running JavaScript. So for
+`GET /e/<event id>` the Worker (`eventPage` in `src/index.ts`) fetches the usual shell
+(`public/index.html`) through the `ASSETS` binding and rewrites the tags that are already in
+it with HTMLRewriter: `<title>`, `description`, `og:title` (the event title), `og:description`
+("samedi 1 juin 2030 · 20:00 — Invitation de Zoé"), `og:url` (the link without query or
+fragment), `og:image`, `og:locale`, plus `robots: noindex`. Everything else (`/`, `/mine`,
+scripts, styles) is still served straight from `public/`, and `index.html` carries the generic
+tags the home page shows.
+
+- **Only public data**: what the join screen already shows to anyone with the link (title,
+  date, time, host names, background picture). Never the address, the details or the guests.
+  A personal link's token is in the fragment, which the server never sees.
+- **Picture**: the event's background picture when it has one
+  (`/api/parties/:id/background?v=<version>`, already public), otherwise `public/share.png`
+  (1200×630). The size tags are only sent for `share.png`.
+- **Language**: French, unless `Accept-Language` (or `X-Lang`) puts English or Turkish first.
+  Preview crawlers usually send neither, so previews are in French.
+- **Escaping**: titles and names are escaped before they go in the page (`npm run smoke`
+  checks a title with `"><script>` and `&`).
+- **Headers and cache**: the response keeps the headers `public/_headers` puts on the shell
+  (CSP and friends; the smoke test compares them with the home page's), and is sent with
+  `Cache-Control: no-cache` and no ETag, so a title edit or an app update shows up at once.
+  Chat apps keep their own copy of a preview for a while (WhatsApp: per chat, for days).
+- **Unknown event** (or a database error): the plain shell with the generic tags and status
+  200, as before; the app shows its own "not found".
+- Absolute URLs use the address the request came in on. Under `wrangler dev` that reads
+  `http://partyinvite.app/…` because of the custom-domain `routes`; nothing is fetched from it.
+
+To change `share.png`, keep it 1200×630 and under about 300 KB (WhatsApp skips heavy pictures).
 
 ## Run locally
 
@@ -154,7 +190,7 @@ and `npm run smoke`.
 - **Spotify**: the consent link only works in the browser that asked for it (a short-lived
   `spotify_state` cookie), and tokens are stored encrypted (AES-GCM, key derived from
   `SPOTIFY_CLIENT_SECRET`; changing that secret means hosts reconnect).
-- **Headers**: pages get a Content-Security-Policy and friends from `public/_headers`; API
+- **Headers**: pages get a Content-Security-Policy and friends from `public/_headers` (event pages too: the Worker passes the shell's headers on); API
   responses get `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` and HSTS from the Worker.
   A new external script, font or frame host must be added to the CSP there (Cloudflare Web Analytics is allowed).
 - **Background picture**: its version number only goes up (stored negative while there is no
@@ -203,6 +239,7 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | DELETE | `/api/parties/:id/comments/:commentId` | author or host | → `{comments}` |
 | DELETE | `/api/parties/:id` | creator | Delete the event for everyone |
 | GET | `/api/parties/:id/background?v=` | none | The event's background picture |
+| GET | `/e/:id` | none | Not an API: the app's HTML with the event's link-preview tags (see "Link previews") |
 | PUT | `/api/parties/:id/background` | host | Raw JPEG/PNG/WebP body (≤ 1 MB) → full event |
 | DELETE | `/api/parties/:id/background` | host | Remove the picture |
 | PUT | `/api/parties/:id/color` | host | `{color}`: "", metro, bleu, vert, rose, rouge, orange, nuit |

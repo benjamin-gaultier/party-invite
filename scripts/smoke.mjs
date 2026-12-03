@@ -209,6 +209,10 @@ const bgGet = await fetch(`${base}/api/parties/${eventId}/background?v=1`);
 const bgBytes = new Uint8Array(await bgGet.arrayBuffer());
 check("background served as image", bgGet.headers.get("content-type") === "image/jpeg" && bgBytes.length === img.length && bgBytes[0] === 0xff);
 check("join preview knows the background", (await call(`/parties/${eventId}`)).data.preview?.background_version === 1);
+{
+  const html = await (await fetch(`${base}/e/${eventId}`)).text();
+  check("link preview uses the background picture, without a size", /<meta property="og:image" content="https?:\/\/[^"\/]+\/api\/parties\/[^"\/]+\/background\?v=1">/.test(html) && !html.includes("og:image:width"));
+}
 check("second upload bumps version", (await (await putBg(host.token)).json()).event.background_version === 2);
 const bgDel = await call(`/parties/${eventId}/background`, { method: "DELETE", token: host.token });
 check("host removes background", bgDel.data.event?.background_version === 0 && (await fetch(`${base}/api/parties/${eventId}/background`)).status === 404);
@@ -319,6 +323,52 @@ check("missing title -> 400", (await call("/parties", { method: "POST", body: { 
   check("pages send a Content-Security-Policy", csp.includes("script-src 'self'") && csp.includes("frame-ancestors 'none'"));
   const apiRes = await fetch(base + "/api/parties/nope");
   check("API sends nosniff and no-framing headers", apiRes.headers.get("x-content-type-options") === "nosniff" && apiRes.headers.get("x-frame-options") === "DENY");
+}
+
+// Link previews (Open Graph tags in the HTML of /e/<id>)
+{
+  const meta = (html, key) => (html.match(new RegExp(`<meta (?:property|name)="${key}" content="([^"]*)">`)) || [])[1];
+  const hostile = await call("/parties", {
+    method: "POST",
+    body: { title: 'Fête "><script>alert(1)</script> & co', date: "2030-06-01", time: "20:00", address: "12 rue Secrete", description: "Code porte 4321", theme: "Disco secret", hostName: "Zoé <b>" },
+  });
+  const id = hostile.data.eventId;
+  await call(`/parties/${id}/join`, { method: "POST", body: { name: "InviteCache" } });
+  const page = await fetch(`${base}/e/${id}`);
+  const html = await page.text();
+  check("event page -> 200 html with the app", page.status === 200 && (page.headers.get("content-type") || "").includes("text/html") && html.includes('src="/app.js"'));
+  check("event page keeps the Content-Security-Policy", (page.headers.get("content-security-policy") || "").includes("frame-ancestors 'none'") && page.headers.get("x-frame-options") === "DENY");
+  const home = await fetch(base + "/");
+  const homeHtml = await home.text();
+  check("event page has the same security headers as the home page", ["content-security-policy", "x-content-type-options", "x-frame-options", "referrer-policy", "strict-transport-security"].every((h) => home.headers.get(h) && home.headers.get(h) === page.headers.get(h)));
+  check("event page is not cached", page.headers.get("cache-control") === "no-cache" && !page.headers.get("etag"));
+  check("og:title is the escaped event title", meta(html, "og:title") === "Fête &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; co");
+  check("<title> is escaped", html.includes("<title>Fête &quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; co · Party Invite</title>"));
+  check("hostile title adds no script tag", (html.match(/<script/g) || []).length === 1 && !html.includes("<b>"));
+  check("og:description has the date and the host, in French", meta(html, "og:description") === "samedi 1 juin 2030 · 20:00 — Invitation de Zoé &lt;b&gt;" && meta(html, "description") === meta(html, "og:description"));
+  check("og:url is the event link, nothing more", new RegExp(`^https?://[^/]+/e/${id}$`).test(meta(html, "og:url") || ""));
+  check("og:type, og:site_name, twitter:card", meta(html, "og:type") === "website" && meta(html, "og:site_name") === "Party Invite" && meta(html, "twitter:card") === "summary_large_image");
+  check("default share image with its size", /^https?:\/\/[^/]+\/share\.png$/.test(meta(html, "og:image") || "") && meta(html, "og:image:width") === "1200" && meta(html, "og:image:height") === "630");
+  check("nothing private in the event page", !["12 rue Secrete", "4321", "Disco secret", "InviteCache", hostile.data.guest.token, hostile.data.guest.id].some((x) => html.includes(x)));
+  const withQuery = await (await fetch(`${base}/e/${id}?spotify=ok&k=abc`)).text();
+  check("query string stays out of the tags", meta(withQuery, "og:url") === meta(html, "og:url") && !withQuery.includes("k=abc"));
+  const en = await (await fetch(`${base}/e/${id}`, { headers: { "Accept-Language": "en-US,en;q=0.9,fr;q=0.4" } })).text();
+  check("English when Accept-Language prefers it", (meta(en, "og:description") || "").includes("Invitation from Zoé") && meta(en, "og:locale") === "en_GB");
+  const tr = await (await fetch(`${base}/e/${id}`, { headers: { "Accept-Language": "tr-TR,tr;q=0.9,en;q=0.8" } })).text();
+  check("Turkish when Accept-Language prefers it", (meta(tr, "og:description") || "").includes("Davet eden: Zoé"));
+  const de = await (await fetch(`${base}/e/${id}`, { headers: { "Accept-Language": "de-DE,de;q=0.9,fr;q=0.8,en;q=0.7" } })).text();
+  check("French otherwise", (meta(de, "og:description") || "").includes("Invitation de Zoé"));
+
+  const unknown = await fetch(`${base}/e/nope`);
+  const unknownHtml = await unknown.text();
+  check("unknown event -> plain app, 200, generic tags", unknown.status === 200 && unknownHtml.includes('src="/app.js"') && meta(unknownHtml, "og:title") === "Party Invite" && meta(unknownHtml, "og:description") === meta(homeHtml, "og:description") && /\/share\.png$/.test(meta(unknownHtml, "og:image") || ""));
+  check("home page has static default tags", meta(homeHtml, "og:title") === "Party Invite" && meta(homeHtml, "og:image") === "https://partyinvite.app/share.png" && meta(homeHtml, "twitter:card") === "summary_large_image");
+  const img = await fetch(`${base}/share.png`);
+  const png = new Uint8Array(await img.arrayBuffer());
+  const dv = new DataView(png.buffer);
+  check("share image is a 1200x630 PNG under 300 KB", img.headers.get("content-type") === "image/png" && png.length < 300_000 && dv.getUint32(16) === 1200 && dv.getUint32(20) === 630);
+  check("other pages are still static", (await fetch(`${base}/mine`)).status === 200 && (await fetch(`${base}/e/a/b`)).status === 200);
+  check("POST to an event page is refused", (await fetch(`${base}/e/${id}`, { method: "POST" })).status === 405);
 }
 
 const spa = await fetch(base + `/e/${eventId}`);
