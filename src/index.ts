@@ -47,7 +47,7 @@ type CommentRow = { id: string; guest_id: string; name: string; body: string; cr
 
 const GUESTS_PER_EVENT = 500;
 const RSVPS: Rsvp[] = ["going", "maybe", "not_going"];
-const LIMITS = { title: 120, description: 2000, address: 300, name: 40, theme: 200, url: 500, note: 300, comment: 1000 };
+const LIMITS = { title: 120, description: 2000, address: 300, name: 40, theme: 200, url: 500, note: 300, comment: 1000, item: 80 };
 const EVENT_COLS = "id, title, description, date, time, address, theme, playlist_url, playlist_note";
 
 const app = new Hono<App>().basePath("/api");
@@ -99,6 +99,7 @@ const LABELS: Record<string, [string, string, string]> = {
   playlist_url: ["Lien de la playlist", "Playlist link", "Çalma listesi bağlantısı"],
   playlist_note: ["Message de la playlist", "Playlist message", "Çalma listesi mesajı"],
   body: ["Commentaire", "Comment", "Yorum"],
+  text: ["Chose à apporter", "Thing to bring", "Getirilecek şey"],
 };
 const label = (field: string) => `Le champ « ${LABELS[field]?.[0] ?? field} »`;
 const labelEn = (field: string) => `“${LABELS[field]?.[1] ?? field}”`;
@@ -151,6 +152,7 @@ const RATES = {
   search: [20, 60], // GIF and Spotify searches, per guest
   upload: [20, 60], // pictures in comments, per guest
   calendar: [20, 60], // "add to calendar" files, per guest
+  item: [30, 60], // things added to the "who brings what" list, per guest
   giphy: [80, 3600], // calls to GIPHY for the whole site (its free key allows about 100 an hour)
 } as const;
 
@@ -431,6 +433,7 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
     plusOnes: { enabled: max !== null, max: max ?? 0 },
     joining: { locked: await joinLocked(db, event.id) },
     comments: await listComments(db, event.id),
+    items: await listItems(db, event.id),
     spotify: await spotifyStatus(env, event.id),
     gifs: !!env.GIPHY_API_KEY,
     photos: await photosStatus(env, event, me),
@@ -525,7 +528,9 @@ app.put("/parties/:id/guests/:guestId/host", async (c) => {
 });
 
 // Hosts clean up the guest list, e.g. someone who joined twice from two phones.
-// DELETE …/guests/:guestId removes the guest with their comments, reactions and songs.
+// DELETE …/guests/:guestId removes the guest with their comments, reactions and songs. What they
+// added to the "who brings what" list stays, and what they had claimed is free again
+// (ON DELETE SET NULL in checklist_items).
 // DELETE …/guests/:guestId?into=<otherId> merges them into another guest instead: their
 // comments, reactions, songs and RSVP move over, and their link keeps working as that
 // guest (guest_aliases), so they don't come back as a new duplicate.
@@ -581,6 +586,13 @@ app.delete("/parties/:id/guests/:guestId", async (c) => {
   }
   if (await hasTable(db, "photos")) {
     stmts.push(db.prepare("UPDATE photos SET guest_id = ?1 WHERE guest_id = ?2").bind(intoId, dup.id));
+  }
+  if (await hasTable(db, "checklist_items")) {
+    // What the duplicate added to the "who brings what" list, and what they said they'd bring.
+    stmts.push(
+      db.prepare("UPDATE checklist_items SET added_by = ?1 WHERE added_by = ?2").bind(intoId, dup.id),
+      db.prepare("UPDATE checklist_items SET claimed_by = ?1 WHERE claimed_by = ?2").bind(intoId, dup.id),
+    );
   }
   if (await hasAliases(db)) {
     stmts.push(
@@ -934,6 +946,133 @@ app.delete("/parties/:id/comments/:commentId", async (c) => {
   return c.json({ comments: await listComments(c.env.DB, event.id) });
 });
 
+// ---------- "Qui apporte quoi ?": the shared list of things to bring ----------
+// Anyone inside the event adds an item; one guest at a time claims it. The table is created
+// here the first time something is written, so the feature doesn't wait for migration 0014
+// (which creates the same table). Until then the list simply reads as empty.
+
+const ITEMS_PER_EVENT = 100;
+const CHECKLIST_DDL = [
+  "CREATE TABLE IF NOT EXISTS checklist_items (id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, text TEXT NOT NULL, added_by TEXT REFERENCES guests(id) ON DELETE SET NULL, claimed_by TEXT REFERENCES guests(id) ON DELETE SET NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')))",
+  "CREATE INDEX IF NOT EXISTS idx_checklist_items_event ON checklist_items(event_id)",
+  "CREATE INDEX IF NOT EXISTS idx_checklist_items_added_by ON checklist_items(added_by)",
+  "CREATE INDEX IF NOT EXISTS idx_checklist_items_claimed_by ON checklist_items(claimed_by)",
+];
+
+// Runs a write on checklist_items, creating the table first when it isn't there yet.
+async function withChecklist<T>(db: D1Database, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (err) {
+    if (!String(err).includes("no such table")) throw err;
+    await db.batch(CHECKLIST_DDL.map((sql) => db.prepare(sql)));
+    return run();
+  }
+}
+
+type ItemRow = { id: string; text: string; added_by: string | null; added_name: string | null; claimed_by: string | null; claimed_name: string | null };
+
+// Unclaimed items first, then the claimed ones, each in the order they were added. Names come
+// from the guests table so renames show up. addedBy is null once that guest was removed.
+async function listItems(db: D1Database, eventId: string) {
+  let results: ItemRow[];
+  try {
+    results = (
+      await db
+        .prepare(
+          `SELECT i.id, i.text, i.added_by, a.name AS added_name, i.claimed_by, k.name AS claimed_name
+           FROM checklist_items i
+           LEFT JOIN guests a ON a.id = i.added_by
+           LEFT JOIN guests k ON k.id = i.claimed_by
+           WHERE i.event_id = ? ORDER BY (i.claimed_by IS NOT NULL), i.rowid LIMIT ${ITEMS_PER_EVENT}`,
+        )
+        .bind(eventId)
+        .all<ItemRow>()
+    ).results;
+  } catch (err) {
+    if (String(err).includes("no such table")) return [];
+    throw err;
+  }
+  return results.map((r) => ({
+    id: r.id,
+    text: r.text,
+    addedBy: r.added_by && r.added_name !== null ? { id: r.added_by, name: r.added_name } : null,
+    claimedBy: r.claimed_by && r.claimed_name !== null ? { id: r.claimed_by, name: r.claimed_name } : null,
+  }));
+}
+
+const itemGone = () => new HttpError(404, "Cet élément n'est plus dans la liste", "This item is no longer on the list", "Bu madde artık listede değil");
+const getItem = (db: D1Database, eventId: string, itemId: string) =>
+  db.prepare("SELECT added_by, claimed_by FROM checklist_items WHERE id = ? AND event_id = ?").bind(itemId, eventId).first<{ added_by: string | null; claimed_by: string | null }>();
+
+// Add an item: { text } (1 to 80 characters, on one line).
+app.post("/parties/:id/items", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const raw = (await body(c)).text;
+  const text = str(typeof raw === "string" ? raw.replace(/\s+/g, " ") : raw, "text", LIMITS.item, true);
+  await throttle(c, "item", me.id);
+  // The count is checked in the same statement, so two people adding at once can't pass the limit.
+  const res = await withChecklist(db, () =>
+    db
+      .prepare(
+        `INSERT INTO checklist_items (id, event_id, text, added_by)
+         SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM checklist_items WHERE event_id = ?2) < ${ITEMS_PER_EVENT}`,
+      )
+      .bind(randomId(9), event.id, text, me.id)
+      .run(),
+  );
+  if (!res.meta.changes) throw new HttpError(409, `La liste est pleine (${ITEMS_PER_EVENT} éléments au plus)`, `The list is full (${ITEMS_PER_EVENT} items at most)`, `Liste dolu (en fazla ${ITEMS_PER_EVENT} madde)`);
+  return c.json({ items: await listItems(db, event.id) }, 201);
+});
+
+// { claimed: true }: "I'll bring it", only while nobody else has it. { claimed: false }: give it
+// back; your own claim, or anyone's for a host.
+app.put("/parties/:id/items/:itemId/claim", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const itemId = c.req.param("itemId");
+  const claimed = (await body(c)).claimed;
+  if (typeof claimed !== "boolean") throw new HttpError(400, "claimed doit être vrai ou faux", "claimed must be true or false", "claimed true veya false olmalı");
+  // One statement decides: of two people tapping at the same time, only one changes the row.
+  const res = await withChecklist(db, () =>
+    claimed
+      ? db.prepare("UPDATE checklist_items SET claimed_by = ?1 WHERE id = ?2 AND event_id = ?3 AND claimed_by IS NULL").bind(me.id, itemId, event.id).run()
+      : db.prepare("UPDATE checklist_items SET claimed_by = NULL WHERE id = ?2 AND event_id = ?3 AND (claimed_by = ?1 OR (?4 = 1 AND claimed_by IS NOT NULL))").bind(me.id, itemId, event.id, me.is_host).run(),
+  );
+  if (!res.meta.changes) {
+    const row = await getItem(db, event.id, itemId);
+    if (!row) throw itemGone();
+    if (claimed && row.claimed_by !== me.id) throw new HttpError(409, "Quelqu'un s'en occupe déjà", "Someone else is already bringing this", "Bunu zaten başka biri üstlendi");
+    if (!claimed && row.claimed_by) throw new HttpError(403, "Seule la personne qui s'en occupe, ou un hôte, peut libérer cet élément", "Only the person bringing this, or a host, can free it up", "Bu maddeyi yalnızca onu üstlenen kişi veya bir ev sahibi serbest bırakabilir");
+    // Otherwise it is already as asked (claimed by me, or free): nothing to do.
+  }
+  return c.json({ items: await listItems(db, event.id) });
+});
+
+// The person who added an item can delete it while nobody else has claimed it; hosts can delete any.
+app.delete("/parties/:id/items/:itemId", async (c) => {
+  const db = c.env.DB;
+  const event = await getEvent(db, c.req.param("id"));
+  const me = await requireGuest(c, event.id);
+  const itemId = c.req.param("itemId");
+  const res = await withChecklist(db, () =>
+    db
+      .prepare("DELETE FROM checklist_items WHERE id = ?2 AND event_id = ?3 AND (?4 = 1 OR (added_by = ?1 AND (claimed_by IS NULL OR claimed_by = ?1)))")
+      .bind(me.id, itemId, event.id, me.is_host)
+      .run(),
+  );
+  if (!res.meta.changes) {
+    const row = await getItem(db, event.id, itemId);
+    if (!row) throw itemGone();
+    if (row.added_by === me.id) throw new HttpError(403, "Quelqu'un s'en occupe déjà : seul un hôte peut encore le supprimer", "Someone is already bringing this: only a host can still delete it", "Bunu biri üstlendi: artık yalnızca bir ev sahibi silebilir");
+    throw new HttpError(403, "Vous ne pouvez supprimer que ce que vous avez ajouté", "You can only delete what you added", "Yalnızca kendi eklediklerinizi silebilirsiniz");
+  }
+  return c.json({ items: await listItems(db, event.id) });
+});
+
 // ---------- colors ----------
 // Must match COLORS in public/app.js.
 const COLORS = ["", "violet", "metro", "bleu", "vert", "rose", "rouge", "orange", "nuit", "disco", "foret"];
@@ -941,7 +1080,7 @@ const HEX = /^#[0-9a-f]{6}$/i;
 
 // Must match FONTS and CARDS in public/app.js.
 const FONTS = ["bricolage", "system", "playfair", "abril", "limelight", "bebas", "poppins", "spacemono", "pacifico", "lobster", "dancing", "caveat"];
-const CARDS = ["hero", "info", "rsvp", "guests", "music", "photos", "comments"];
+const CARDS = ["hero", "info", "rsvp", "guests", "items", "music", "photos", "comments"];
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 // Per-card fonts, text colors and layout: {"info": {"titleFont": "playfair", "title": "#rrggbb", "textFont": "...", "text": "#rrggbb", "size": "half", "order": 0}, ...}

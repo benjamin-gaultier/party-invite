@@ -22,7 +22,9 @@ link previews in chat apps (the event's title, date, host and picture when the l
 
 "Ajouter au calendrier" for hosts and guests inside the event (in the address/details card, until the party is over): the phone's calendar through an `.ics` file, or Google Calendar. See "Add to calendar" below.
 
-**Next:** shared checklist/notes and polish.
+"Qui apporte quoi ?": a shared list of things to bring, inside the event (hosts and guests add items, one person takes each: "Je m'en occupe"). See "Who brings what" below.
+
+**Next:** polish.
 
 ## Languages
 
@@ -125,6 +127,33 @@ a time the event lasts 4 hours (no end time is stored); without one it is an all
 
 Checks: `npm run smoke` covers the ticket and the file; nothing new is needed in the CSP.
 
+## Who brings what ("Qui apporte quoi ?")
+
+A card of the event page, between the guest list and the playlist (hosts can restyle and move it
+like the other cards, key `items`). Only people inside the event see it: it is part of the full
+event payload (`items`), never of the join-screen preview or the link-preview tags. It works
+before and after the party.
+
+- **Add**: anyone inside (host or guest) adds an item, 1 to 80 characters on one line.
+- **Claim**: anyone takes a free item; one person per item. The claim is a single
+  `UPDATE … WHERE claimed_by IS NULL`, so of two people tapping at once one gets it and the other
+  gets a 409 ("Quelqu'un s'en occupe déjà") and the list as it now is.
+- **Release**: your own claim; a host can release anyone's.
+- **Delete**: a host deletes any item; the person who added an item can delete it while nobody
+  else has claimed it.
+- **Removed and merged guests**: removing a guest keeps what they added (shown without an adder,
+  only hosts can delete it) and frees what they had claimed; merging a duplicate moves both to
+  the original.
+- **Live**: the title, count and list are a live block of the 8-second poll. The add field is
+  outside that block, so the list keeps updating while someone types and the field is never
+  replaced under their fingers.
+
+Table `checklist_items` (migration 0014; `added_by` and `claimed_by` are `ON DELETE SET NULL`,
+`event_id` is `ON DELETE CASCADE`). The Worker creates the table itself at the first write when
+the migration isn't applied (`CHECKLIST_DDL` in `src/index.ts`); until then the list reads as
+empty. The migration uses `IF NOT EXISTS`, so it can be applied before or after.
+Checks: `npm run smoke` (permissions, the race, merge/remove, the limits).
+
 ## Run locally
 
 ```sh
@@ -217,11 +246,14 @@ and `npm run smoke`.
 ## Safety limits
 
 - **Rate limits** (counters in the `rate_limits` table, see `RATES` in `src/index.ts`), per minute:
-  10 new events and 30 joins per IP, 20 GIF/Spotify searches, 20 comment pictures and 20 calendar files per guest;
+  10 new events and 30 joins per IP, 20 GIF/Spotify searches, 20 comment pictures, 20 calendar files and 30 things added to the "who brings what" list per guest;
   80 calls to GIPHY per hour for the whole site. IPs are hashed, old counters are deleted.
   Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
   Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload).
   The Worker creates `rate_limits` and `removed_guests` itself if migration 0012 isn't applied yet.
+- **"Who brings what" list**: 100 items per event, 80 characters per item, 30 additions per guest
+  per minute. Item text is typed by guests: it is escaped when shown. The Worker creates
+  `checklist_items` itself if migration 0014 isn't applied yet.
 - **Comment pictures belong to their uploader**: a comment can only carry pictures its author
   uploaded, so naming someone else's picture can't get it deleted.
 - **The creator stays in charge**: co-hosts have the same powers except that they can't demote
@@ -278,7 +310,7 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | Method | Path | Auth | What |
 | --- | --- | --- | --- |
 | POST | `/api/parties` | none | Create event `{title, date, time?, address?, description?, hostName}` → `{eventId, guest:{id, token}}` |
-| GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests, joining: {locked}, …}`. Without: `{preview}` for the join screen (`closed`, `locked`, `removed` say why joining is refused) |
+| GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests, joining: {locked}, items: [{id, text, addedBy: {id, name} \| null, claimedBy: {id, name} \| null}], …}` (items: free ones first). Without: `{preview}` for the join screen (`closed`, `locked`, `removed` say why joining is refused) |
 | POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}`. 403 once the party is over (`preview.closed`) or while a host has closed the event to new guests (`preview.locked`) |
 | PUT | `/api/parties/:id/join-settings` | host | `{locked: true \| false}`: close the event to new guests, or reopen it → full event |
 | POST | `/api/parties/:id/calendar` | guest | → `{url, expiresIn}`: a short-lived link to the event's `.ics` file (see "Add to calendar") |
@@ -289,6 +321,9 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | GET | `/api/parties/:id/comments` | guest | `{comments}` (latest 200, oldest first) |
 | POST | `/api/parties/:id/comments` | guest | `{body}` → `{comments}` |
 | DELETE | `/api/parties/:id/comments/:commentId` | author or host | → `{comments}` |
+| POST | `/api/parties/:id/items` | guest | "Who brings what": add `{text}` (1–80 characters) → `{items}`. 409 when the list has 100 items, 429 over 30 a minute |
+| PUT | `/api/parties/:id/items/:itemId/claim` | guest | `{claimed: true}` take a free item (409 when someone else has it), `{claimed: false}` release it (your own claim, or any for a host) → `{items}` |
+| DELETE | `/api/parties/:id/items/:itemId` | adder or host | The adder while nobody else has claimed it, a host always → `{items}` |
 | DELETE | `/api/parties/:id` | creator | Delete the event for everyone |
 | GET | `/api/parties/:id/background?v=` | none | The event's background picture |
 | GET | `/e/:id` | none | Not an API: the app's HTML with the event's link-preview tags (see "Link previews") |

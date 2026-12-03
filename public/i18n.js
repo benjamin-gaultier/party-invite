@@ -391,6 +391,18 @@ export const EN = {
   "Google Agenda": "Google Calendar",
   "L'heure de fin n'est pas connue : {n} heures sont prévues, à ajuster dans votre calendrier.":
     "The end time isn't known: {n} hours are set aside, adjust it in your calendar.",
+  // "who brings what" list
+  "Qui apporte quoi ?": "Who's bringing what?",
+  "{taken} sur {total} pris": "{taken} of {total} taken",
+  "Je m'en occupe": "I'll bring it",
+  "Libérer": "Free up",
+  "Supprimer « {text} »": "Delete “{text}”",
+  "Supprimer « {text} » de la liste ?": "Delete “{text}” from the list?",
+  "Listez ce qu'il faut apporter (chips, glaçons, dessert…) : chaque invité choisit ce dont il s'occupe.":
+    "List what's needed (crisps, ice, dessert…): each guest picks what they'll bring.",
+  "Rien dans la liste pour l'instant. Proposez quelque chose à apporter !": "Nothing on the list yet. Suggest something to bring!",
+  "Chose à apporter": "Thing to bring",
+  "Chips, glaçons, dessert…": "Crisps, ice, dessert…",
 };
 
 // Turkish. Names are kept out of case endings ("{name} ile", "{name} adlı kişiyi") so that
@@ -781,4 +793,16 @@ export const TR = {
   "Google Agenda": "Google Takvim",
   "L'heure de fin n'est pas connue : {n} heures sont prévues, à ajuster dans votre calendrier.":
     "Bitiş saati bilinmiyor: {n} saat ayrıldı, takviminizde düzeltebilirsiniz.",
+  // "who brings what" list
+  "Qui apporte quoi ?": "Kim ne getiriyor?",
+  "{taken} sur {total} pris": "{taken} / {total} alındı",
+  "Je m'en occupe": "Ben getiririm",
+  "Libérer": "Serbest bırak",
+  "Supprimer « {text} »": "“{text}” maddesini sil",
+  "Supprimer « {text} » de la liste ?": "“{text}” listeden silinsin mi?",
+  "Listez ce qu'il faut apporter (chips, glaçons, dessert…) : chaque invité choisit ce dont il s'occupe.":
+    "Getirilmesi gerekenleri yazın (cips, buz, tatlı…): her davetli neyi getireceğini seçer.",
+  "Rien dans la liste pour l'instant. Proposez quelque chose à apporter !": "Listede henüz bir şey yok. Getirilecek bir şey önerin!",
+  "Chose à apporter": "Getirilecek şey",
+  "Chips, glaçons, dessert…": "Cips, buz, tatlı…",
 };

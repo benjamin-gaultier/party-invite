@@ -306,6 +306,7 @@ const ICONS = {
   pinned: '<path d="M12 17v5M9 10.8a2 2 0 0 1-1.1 1.8l-1.8.9A2 2 0 0 0 5 15.2v.8a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.8a2 2 0 0 0-1.1-1.8l-1.8-.9a2 2 0 0 1-1.1-1.8V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',
   copy: '<rect x="8" y="8" width="14" height="14" rx="2"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  list: '<path d="m3 17 2 2 4-4M3 7l2 2 4-4M13 6h8M13 12h8M13 18h8"/>',
   party: '<path d="M5.8 11.3 2 22l10.7-3.8"/><path d="M11 13c1.9 1.9 2.8 4.2 2 5-.8.8-3.1-.1-5-2s-2.8-4.2-2-5c.8-.8 3.1.1 5 2Z"/><path d="M4 3h.01M22 8h.01M15 2h.01M22 20h.01M22 2l-2.2.8a2.9 2.9 0 0 0-2 3.1c.1.9-.6 1.6-1.4 1.6H16c-.9 0-1.6.6-1.8 1.4L14 10M22 13l-.8-.3c-.9-.3-1.8.2-2 1.1-.1.7-.7 1.2-1.4 1.2H17M11 2l.3.8c.3.9-.2 1.8-1.1 2-.7.1-1.2.7-1.2 1.4V7"/>',
 };
 function icon(name, cls = "") {
@@ -525,6 +526,7 @@ const CARDS = [
   ["info", "Adresse et description"],
   ["rsvp", "Vous venez ?"],
   ["guests", "Invités"],
+  ["items", "Qui apporte quoi ?"],
   ["music", "Playlist"],
   ["photos", "Photos"],
   ["comments", "Commentaires"],
@@ -1468,6 +1470,8 @@ function spaceHtml(eventId, data, identity) {
       ${me.isHost && guests.length > 1 ? `<p class="muted small">${icon("crown")} ${t("Touchez un invité pour en faire un co-hôte, ou pour retirer un doublon.")}</p>` : ""}
     </section>
 
+    ${itemsSection(data)}
+
     ${live("music", musicSection(event, me, data.spotify))}
 
     ${live("photos", photosSection(eventId, event, me, data.photos))}
@@ -1591,6 +1595,7 @@ function bindLive(key) {
   if (key === "music") setupMusic(eventId, space.data, token);
   if (key === "photos") setupPhotos(eventId, token);
   if (key === "share") setupShare(eventId, token);
+  if (key === "items") setupItems(eventId, token, el);
   if (key === "info") {
     el.querySelector("#edit")?.addEventListener("click", () => renderEdit(eventId, space.data));
     el.querySelector("#add-calendar")?.addEventListener("click", () => calendarDialog(eventId, token));
@@ -1712,7 +1717,7 @@ function bindFrame() {
   });
 
   document.getElementById("personal-link").addEventListener("click", () => personalLinkDialog(eventId, token));
-
+  setupItemAdd(eventId, token);
 }
 
 // The host's "Invitez du monde" card: the link, the share buttons and the switch that closes
@@ -2043,6 +2048,117 @@ function setupMusic(eventId, data, token) {
   });
 }
 
+// ---------- "Qui apporte quoi ?": the shared list of things to bring ----------
+// Anyone inside the event adds an item and anyone takes a free one ("Je m'en occupe").
+// The title, the count and the list are a live block that follows the 8-second poll. The add
+// field sits outside of it, in the card itself, so the list keeps moving while someone types
+// and the field is never replaced under their fingers.
+// What may be done is decided here from the ids (the server checks again): release = my own
+// claim or a host; delete = a host, or the person who added it while nobody else has it.
+
+const ITEM_MAX = 80; // LIMITS.item in src/index.ts
+let itemDraft = ""; // what is typed in the add field, so a redraw of the whole page doesn't lose it
+let itemDraftEvent = null;
+let itemEdits = 0; // goes up with each change of mine, so an older poll answer isn't shown over it
+
+function itemsSection(data) {
+  const { me } = data;
+  const items = data.items || [];
+  const taken = items.filter((i) => i.claimedBy).length;
+  const row = (i) => {
+    const mine = i.claimedBy?.id === me.id;
+    const canRelease = i.claimedBy && (mine || me.isHost);
+    const canDelete = me.isHost || (i.addedBy?.id === me.id && (!i.claimedBy || mine));
+    return `<li class="item ${i.claimedBy ? "taken" : ""} ${mine ? "mine" : ""}">
+        <span class="item-main">
+          <span class="item-text">${esc(i.text)}</span>
+          ${i.claimedBy ? `<span class="item-who">${avatar(i.claimedBy.name, "sm")}<span class="item-name">${esc(i.claimedBy.name)}</span>${mine ? `<span class="badge you">${t("vous")}</span>` : ""}</span>` : ""}
+        </span>
+        <span class="item-actions">
+          ${i.claimedBy ? "" : `<button type="button" class="item-claim" data-item-claim="${esc(i.id)}">${t("Je m'en occupe")}</button>`}
+          ${canRelease ? `<button type="button" class="item-release" data-item-release="${esc(i.id)}">${t("Libérer")}</button>` : ""}
+          ${canDelete ? `<button type="button" class="item-del" data-item-del="${esc(i.id)}" aria-label="${esc(t("Supprimer « {text} »", { text: i.text }))}" title="${esc(t("Supprimer"))}">${icon("trash")}</button>` : ""}
+        </span>
+      </li>`;
+  };
+  return `
+    <section data-card="items" class="card items-card">
+      <div data-live="items" class="items-live">
+        <h2>${icon("list")} ${t("Qui apporte quoi ?")}${items.length ? ` <span class="count">${items.length}</span>` : ""}</h2>
+        ${
+          items.length
+            ? `<p class="muted small items-count">${t("{taken} sur {total} pris", { taken, total: items.length })}</p>
+               <ul class="items">${items.map(row).join("")}</ul>`
+            : me.isHost
+              ? `<p class="items-empty">${t("Listez ce qu'il faut apporter (chips, glaçons, dessert…) : chaque invité choisit ce dont il s'occupe.")}</p>`
+              : `<p class="muted small items-empty">${t("Rien dans la liste pour l'instant. Proposez quelque chose à apporter !")}</p>`
+        }
+      </div>
+      <form class="item-add" id="item-add" autocomplete="off">
+        <input type="text" name="text" maxlength="${ITEM_MAX}" enterkeyhint="done" aria-label="${esc(t("Chose à apporter"))}" placeholder="${esc(t("Chips, glaçons, dessert…"))}">
+        <button class="primary" type="submit">${t("Ajouter")}</button>
+      </form>
+    </section>`;
+}
+
+// Sends one change of the list, then shows the list the server answers with. When the server
+// says no (someone was faster, the item is gone…), says why and shows the list as it is now.
+// Returns true when the change went through.
+async function sendItem(eventId, token, button, path, options) {
+  if (button.disabled) return false;
+  button.disabled = true;
+  itemEdits++;
+  let items;
+  let done = false;
+  try {
+    ({ items } = await api(`/parties/${eventId}/items${path}`, { ...options, token }));
+    done = true;
+  } catch (err) {
+    toast(err.message);
+    if ([403, 404, 409].includes(err.status)) items = await api(`/parties/${eventId}`, { token }).then((d) => d.items, () => null);
+  }
+  itemEdits++;
+  button.disabled = false;
+  if (items && space?.eventId === eventId && liveOnScreen()) patchSpace({ ...space.data, items }, "items"); // forced: they just acted here
+  return done;
+}
+
+// The buttons of the list (live block: bound again after each swap).
+function setupItems(eventId, token, el) {
+  el.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-item-claim], [data-item-release], [data-item-del]");
+    if (!btn) return;
+    const { itemClaim, itemRelease, itemDel } = btn.dataset;
+    const id = encodeURIComponent(itemClaim || itemRelease || itemDel);
+    if (itemDel) {
+      const item = (space.data.items || []).find((i) => i.id === itemDel);
+      if (!confirm(t("Supprimer « {text} » de la liste ?", { text: item?.text ?? "" }))) return;
+      return sendItem(eventId, token, btn, `/${id}`, { method: "DELETE" });
+    }
+    sendItem(eventId, token, btn, `/${id}/claim`, { method: "PUT", body: { claimed: !!itemClaim } });
+  });
+}
+
+// The add field (part of the page frame: bound once per draw of the page).
+function setupItemAdd(eventId, token) {
+  const form = document.getElementById("item-add");
+  if (!form) return;
+  const input = form.querySelector("input");
+  if (itemDraftEvent !== eventId) itemDraft = ""; // another event's page
+  itemDraftEvent = eventId;
+  input.value = itemDraft;
+  input.addEventListener("input", () => (itemDraft = input.value));
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const typed = input.value;
+    const text = typed.trim();
+    if (!text) return input.focus();
+    const added = await sendItem(eventId, token, form.querySelector("button"), "", { method: "POST", body: { text } });
+    // Ready for the next thing, unless they already typed on.
+    if (added && input.value === typed) input.value = itemDraft = "";
+  });
+}
+
 // ---------- photo album ----------
 // Guests add party photos here, separate from the comments. Each photo is shrunk in the
 // browser (about 1600px JPEG, which also strips EXIF/GPS data) plus a small thumbnail for
@@ -2307,11 +2423,13 @@ async function liveTick() {
   liveBusy = true;
   const { eventId, token } = space;
   const changes = rsvp.changes;
+  const edits = itemEdits;
   try {
     const data = await api(`/parties/${eventId}`, { token });
     if (!liveOnScreen() || space.eventId !== eventId) return;
     // My answer changed while this was loading: these data may not have it yet.
     if (rsvp.pending || changes !== rsvp.changes) return;
+    if (edits !== itemEdits) return; // same for the list of things to bring
     if (data.preview) return renderEvent(eventId); // we were removed from the guest list
     space.comments.update(data.comments || [], data.guests || []);
     patchSpace(data);

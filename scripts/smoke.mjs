@@ -428,6 +428,88 @@ check("missing title -> 400", (await call("/parties", { method: "POST", body: { 
   check("no details: the description is just the link", allDay.some((l) => /^DESCRIPTION:https?:\/\/[^/]+\/e\/[\w-]+$/.test(l)));
 }
 
+// "Qui apporte quoi ?": the shared list of things to bring
+{
+  const made = (await call("/parties", { method: "POST", body: { title: "Pique-nique", date: "2030-08-01", hostName: "Hôte" } })).data;
+  const id = made.eventId;
+  const boss = made.guest;
+  const join = async (name) => (await call(`/parties/${id}/join`, { method: "POST", body: { name } })).data.guest;
+  const [ana, bob] = [await join("Ana"), await join("Bob")];
+  const add = (text, token) => call(`/parties/${id}/items`, { method: "POST", body: { text }, token });
+  const claim = (itemId, claimed, token) => call(`/parties/${id}/items/${itemId}/claim`, { method: "PUT", body: { claimed }, token });
+  const del = (itemId, token) => call(`/parties/${id}/items/${itemId}`, { method: "DELETE", token });
+  const items = async (token = boss.token) => (await call(`/parties/${id}`, { token })).data.items;
+  const byText = (list, text) => list.find((i) => i.text === text);
+
+  check("a new event has an empty list", (await items()).length === 0);
+  const chips = await add("  Chips  ", boss.token);
+  check("host adds an item (trimmed)", chips.status === 201 && chips.data.items.length === 1 && chips.data.items[0].text === "Chips" && chips.data.items[0].addedBy?.id === boss.id && chips.data.items[0].claimedBy === null);
+  const hostile = '<img src=x onerror=alert(1)>';
+  const ice = await add(hostile, ana.token);
+  check("guest adds an item, text stored as typed", ice.status === 201 && byText(ice.data.items, hostile)?.addedBy?.name === "Ana");
+  check("line breaks become spaces", byText((await add("Jus\n de   pomme", bob.token)).data.items, "Jus de pomme")?.addedBy?.id === bob.id);
+  check("empty item -> 400", (await add("   ", ana.token)).status === 400 && (await add(undefined, ana.token)).status === 400 && (await add(12, ana.token)).status === 400);
+  check("80 characters ok, 81 -> 400", (await add("x".repeat(80), boss.token)).status === 201 && (await add("x".repeat(81), boss.token)).status === 400);
+  check("adding needs a token of this event", (await add("Pain")).status === 401 && (await add("Pain", host.token)).status === 401);
+  check("unknown event -> 404", (await call("/parties/nope/items", { method: "POST", body: { text: "Pain" }, token: boss.token })).status === 404);
+  check("the public preview has no list", (await call(`/parties/${id}`)).data.items === undefined && !JSON.stringify((await call(`/parties/${id}`)).data).includes("Chips"));
+  const page = await (await fetch(`${base}/e/${id}`)).text();
+  check("the link-preview page has no item", !page.includes("Chips") && !page.includes("onerror"));
+
+  let list = await items(ana.token);
+  const [chipsId, iceId, juiceId, longId] = ["Chips", hostile, "Jus de pomme", "x".repeat(80)].map((text) => byText(list, text).id);
+  // Two people tap "Je m'en occupe" at the same moment: one gets it.
+  const race = await Promise.all([claim(chipsId, true, ana.token), claim(chipsId, true, bob.token)]);
+  list = await items();
+  const winner = byText(list, "Chips").claimedBy;
+  check("two claims at once: one wins, the other gets 409", race.map((r) => r.status).sort().join() === "200,409" && [ana.id, bob.id].includes(winner?.id));
+  const [won, lost] = winner.id === ana.id ? [ana, bob] : [bob, ana];
+  check("the refused claim explains why", typeof race.find((r) => r.status === 409).data.error === "string");
+  check("claimed items come after the free ones, with the claimer's name", list.at(-1).text === "Chips" && winner.name === (won === ana ? "Ana" : "Bob") && list.slice(0, -1).every((i) => !i.claimedBy));
+  check("claiming again what is already mine is fine", (await claim(chipsId, true, won.token)).status === 200);
+  check("bad claim body -> 400", (await claim(chipsId, "yes", won.token)).status === 400);
+  check("claim without token -> 401", (await claim(chipsId, true)).status === 401);
+  check("claim on an unknown item -> 404", (await claim("nope", true, ana.token)).status === 404);
+  check("a guest cannot release someone else's claim", (await claim(chipsId, false, lost.token)).status === 403 && byText(await items(), "Chips").claimedBy?.id === won.id);
+  check("the adder cannot delete once someone else has it", (await claim(juiceId, true, ana.token)).status === 200 && (await del(juiceId, bob.token)).status === 403 && !!byText(await items(), "Jus de pomme"));
+  check("a guest cannot delete another's item", (await del(longId, ana.token)).status === 403 && (await del(longId)).status === 401);
+  const released = await claim(chipsId, false, won.token);
+  check("releasing my own claim", released.status === 200 && byText(released.data.items, "Chips").claimedBy === null);
+  check("releasing a free item is fine", (await claim(chipsId, false, lost.token)).status === 200);
+  const hostRelease = await claim(juiceId, false, boss.token);
+  check("a host releases anyone's claim", hostRelease.status === 200 && byText(hostRelease.data.items, "Jus de pomme").claimedBy === null);
+  await claim(juiceId, true, bob.token);
+  check("the adder deletes their own item, also when they claimed it", (await del(juiceId, bob.token)).status === 200 && !byText(await items(), "Jus de pomme"));
+  check("deleting twice -> 404", (await del(juiceId, bob.token)).status === 404);
+  await claim(iceId, true, bob.token);
+  const hostDel = await del(iceId, boss.token);
+  check("a host deletes any item, claimed or not", hostDel.status === 200 && !byText(hostDel.data.items, hostile));
+  const elsewhere = (await call(`/parties/${otherEvent.data.eventId}/items`, { method: "POST", body: { text: "Ailleurs" }, token: otherEvent.data.guest.token })).data.items[0].id;
+  check("an item of another event can't be claimed or deleted from here", (await claim(elsewhere, true, boss.token)).status === 404 && (await del(elsewhere, boss.token)).status === 404);
+
+  // Merge: the duplicate's items and claims move to the original. Remove: items stay, claims are freed.
+  const dup = await join("Ana");
+  await add("Glaçons", dup.token);
+  await claim(chipsId, true, dup.token);
+  const merged = await call(`/parties/${id}/guests/${dup.id}?into=${ana.id}`, { method: "DELETE", token: boss.token });
+  check("merge moves items and claims to the original", merged.status === 200 && byText(merged.data.items, "Glaçons")?.addedBy?.id === ana.id && byText(merged.data.items, "Chips")?.claimedBy?.id === ana.id);
+  const leaver = await join("Léo");
+  await add("Gobelets", leaver.token);
+  await claim(longId, true, leaver.token);
+  const gone = await call(`/parties/${id}/guests/${leaver.id}`, { method: "DELETE", token: boss.token });
+  check("removing a guest keeps their items and frees their claims", gone.status === 200 && byText(gone.data.items, "Gobelets")?.addedBy === null && byText(gone.data.items, "x".repeat(80))?.claimedBy === null);
+  check("an item whose adder left: only a host deletes it", (await del(byText(gone.data.items, "Gobelets").id, ana.token)).status === 403 && (await del(byText(gone.data.items, "Gobelets").id, boss.token)).status === 200);
+
+  // 100 items per event (each guest may add 30 a minute, so several guests fill the list).
+  const fillers = [bob, await join("F1"), await join("F2"), await join("F3")];
+  let n = (await items()).length;
+  let filled = true;
+  for (let i = 0; n < 100; i++, n++) filled = (await add(`Truc ${i}`, fillers[i % fillers.length].token)).status === 201 && filled;
+  check("the list fills up to 100 items", filled && (await items()).length === 100);
+  check("the 101st item -> 409", (await add("En trop", ana.token)).status === 409 && (await items()).length === 100);
+  check("deleting the event still works with a full list", (await call(`/parties/${id}`, { method: "DELETE", token: boss.token })).status === 200 && (await add("Après", boss.token)).status === 404);
+}
+
 const spa = await fetch(base + `/e/${eventId}`);
 check("event URL serves the app", spa.status === 200 && (await spa.text()).includes("app.js"));
 
