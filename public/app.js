@@ -216,13 +216,16 @@ async function api(path, { method = "GET", body, token } = {}) {
   const headers = { "X-Lang": LANG };
   if (body) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
+  const wrote = trackWrite(method, path);
   let res;
   try {
     res = await fetch(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   } catch {
+    wrote?.(null);
     throw new Error(t("Impossible de joindre le serveur. Vérifiez votre connexion, ou désactivez votre bloqueur de pubs pour ce site."));
   }
   const data = await res.json().catch(() => ({}));
+  wrote?.(res, data);
   if (!res.ok) {
     const err = new Error(data.error || t("Erreur ({status})", { status: res.status }));
     err.status = res.status;
@@ -1340,6 +1343,7 @@ function renderSpace(eventId, data) {
   document.title = `${event.title} · Party Invite`;
   const html = spaceHtml(eventId, data, identity);
   app.innerHTML = html;
+  if (space?.eventId !== eventId) liveFullAt = Date.now(); // a page that just opened has everything
   const comments = setupComments(eventId, me, data.comments || [], identity.token, data.guests || []);
   space = { eventId, data, token: identity.token, parts: liveParts(html), comments, list: document.getElementById("comments") };
   for (const key of space.parts.keys()) bindLive(key);
@@ -2109,9 +2113,11 @@ async function sendItem(eventId, token, button, path, options) {
   button.disabled = true;
   itemEdits++;
   let items;
+  let answer = null;
   let done = false;
   try {
-    ({ items } = await api(`/parties/${eventId}/items${path}`, { ...options, token }));
+    answer = await api(`/parties/${eventId}/items${path}`, { ...options, token });
+    ({ items } = answer);
     done = true;
   } catch (err) {
     toast(err.message);
@@ -2119,7 +2125,10 @@ async function sendItem(eventId, token, button, path, options) {
   }
   itemEdits++;
   button.disabled = false;
-  if (items && space?.eventId === eventId && liveOnScreen()) patchSpace({ ...space.data, items }, "items"); // forced: they just acted here
+  if (items && space?.eventId === eventId && liveOnScreen()) {
+    patchSpace({ ...space.data, items }, "items"); // forced: they just acted here
+    keepRev(eventId, answer);
+  }
   return done;
 }
 
@@ -2399,12 +2408,59 @@ function openPhotoViewer(eventId, token, photoId) {
 // ---------- live updates ----------
 // While an event page is open we re-fetch it every few seconds (and as soon as the tab
 // comes back), then only swap the blocks that changed: comments, RSVPs, guests, songs…
-// Polling keeps it simple: D1 reads are cheap and nothing needs a socket to stay open.
+// Polling keeps it simple: nothing needs a socket to stay open.
+//
+// Most polls are tiny. The full event carries a revision (`data.rev`) that the server moves on
+// after every write; the poll sends it back (`?rev=`) and, while nothing changed, gets
+// {unchanged: true} instead of the whole event. `space.data.rev` is the revision of what is on
+// screen: it comes with the data that was actually shown, so anything that was fetched but not
+// shown (see the guards in liveTick) leaves it alone, and no revision (null) means "fetch
+// everything". As a safety net the whole event is fetched anyway every LIVE_FULL_EVERY, and
+// as soon as the tab comes back or the connection returns.
 
 const LIVE_EVERY = 8000;
+const LIVE_FULL_EVERY = 60000;
 let space = null; // the event page on screen: { eventId, data, token, parts, comments, list }
 let liveTimer = null;
 let liveBusy = false;
+let liveFullAt = 0; // when the whole event was last fetched
+let liveFullDue = false; // the next poll must fetch everything
+
+// "123.20300601.111" then "124.20300601.111": exactly one write between the two.
+function revFollows(before, after) {
+  if (!before || !after) return false;
+  const cut = (rev) => [Number(rev.slice(0, rev.indexOf("."))), rev.slice(rev.indexOf("."))];
+  const [a, restA] = cut(String(before));
+  const [b, restB] = cut(String(after));
+  return restA === restB && b === a + 1;
+}
+
+// Called by api() around each change sent for the event on screen. The server answers a write
+// with the event's new revision (`X-Event-Rev`). When it is the one right after ours, our own
+// change is the only thing that happened, so what the server answered is up to date: the
+// answer gets that revision (`answer.rev`), and the code that shows the answer keeps it
+// (the whole event: with the data; a part of it: keepRev). In every other case (someone else
+// changed something too, the request failed, the answer isn't shown) the page is left without
+// a revision and the next poll fetches everything, as before.
+function trackWrite(method, path) {
+  if (method === "GET" || !space?.data) return null;
+  const { eventId } = space;
+  const prefix = `/parties/${eventId}`;
+  if (path !== prefix && !path.startsWith(`${prefix}/`) && !path.startsWith(`${prefix}?`)) return null;
+  const before = space.data.rev;
+  return (res, answer) => {
+    if (space?.eventId !== eventId || !space.data) return;
+    const after = res?.ok ? res.headers.get("X-Event-Rev") : null;
+    const next = space.data.rev === before && revFollows(before, after) ? after : null;
+    space.data.rev = null;
+    if (res?.ok && answer && typeof answer === "object") answer.rev = next;
+  };
+}
+
+// The part of the event a write answered with (comments, items…) is now on screen.
+function keepRev(eventId, answer) {
+  if (answer?.rev && space?.eventId === eventId && space.data) space.data.rev = answer.rev;
+}
 
 function stopLiveUpdates() {
   clearInterval(liveTimer);
@@ -2418,18 +2474,32 @@ function startLiveUpdates() {
 
 const liveOnScreen = () => space && document.body.contains(space.list);
 
-async function liveTick() {
+async function liveTick(full) {
+  if (full === true) liveFullDue = true;
   if (!liveOnScreen() || document.hidden || liveBusy) return;
   liveBusy = true;
   const { eventId, token } = space;
   const changes = rsvp.changes;
   const edits = itemEdits;
+  const rev = liveFullDue || Date.now() - liveFullAt >= LIVE_FULL_EVERY ? null : space.data.rev;
   try {
-    const data = await api(`/parties/${eventId}`, { token });
+    const data = await api(`/parties/${eventId}${rev ? `?rev=${encodeURIComponent(rev)}` : ""}`, { token });
+    if (!rev || !data.unchanged) {
+      liveFullAt = Date.now();
+      liveFullDue = false;
+    }
     if (!liveOnScreen() || space.eventId !== eventId) return;
     // My answer changed while this was loading: these data may not have it yet.
     if (rsvp.pending || changes !== rsvp.changes) return;
     if (edits !== itemEdits) return; // same for the list of things to bring
+    if (data.unchanged) {
+      // Nothing new on the server. Still redraw from what we have: some of it follows the
+      // clock ("il y a 5 min", party over), and a block that was in use at the last update
+      // (see patchSpace) gets its turn now.
+      space.comments.refresh();
+      patchSpace(space.data);
+      return;
+    }
     if (data.preview) return renderEvent(eventId); // we were removed from the guest list
     space.comments.update(data.comments || [], data.guests || []);
     patchSpace(data);
@@ -2441,10 +2511,11 @@ async function liveTick() {
   }
 }
 
+// (Nothing is fetched while the tab is hidden: see the first line of liveTick.)
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) liveTick();
+  if (!document.hidden) liveTick(true);
 });
-window.addEventListener("online", () => liveTick());
+window.addEventListener("online", () => liveTick(true));
 
 // The HTML of each live block, with nested live blocks left out, plus the HTML of the
 // rest of the page ("frame"). Comparing these strings tells us exactly what changed.
@@ -2867,6 +2938,8 @@ function setupComments(eventId, me, initial, token, guests) {
 
   const draw = (comments) => {
     currentComments = comments;
+    // The page's copy of the event stays whole, for redraws that don't fetch anything.
+    if (space?.eventId === eventId && space.data) space.data.comments = comments;
     for (const c of comments) people.set(c.guestId, c.name);
     updateNotifications(comments);
     const key = comments.map((c) => c.id + c.name + c.editedAt + (c.pinned ? "📌" : "") + c.body.length + (c.likes || []).map((l) => l.guestId + l.emoji).join("+")).join();
@@ -3033,11 +3106,16 @@ function setupComments(eventId, me, initial, token, guests) {
     textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     form.scrollIntoView({ block: "nearest", behavior: "smooth" });
   };
+  // What one of my own changes answered with: shown, and as fresh as the server (see trackWrite).
+  const drawAnswer = (answer) => {
+    draw(answer.comments);
+    keepRev(eventId, answer);
+  };
   const react = async (commentId, emoji) => {
     // Tapping your own reaction again removes it; any other emoji replaces it.
     const mine = findComment(commentId)?.likes?.find((l) => l.guestId === me.id)?.emoji;
     const body = mine === emoji ? { liked: false } : { liked: true, emoji };
-    draw((await api(`/parties/${eventId}/comments/${commentId}/like`, { method: "PUT", body, token })).comments);
+    drawAnswer(await api(`/parties/${eventId}/comments/${commentId}/like`, { method: "PUT", body, token }));
   };
   const flashComment = (id) => {
     const target = document.getElementById(`c-${id}`);
@@ -3126,7 +3204,7 @@ function setupComments(eventId, me, initial, token, guests) {
     if (act === "pin") {
       return withBusy(btn, async () => {
         const pinned = !c.pinned;
-        draw((await api(`/parties/${eventId}/comments/${id}/pin`, { method: "PUT", body: { pinned }, token })).comments);
+        drawAnswer(await api(`/parties/${eventId}/comments/${id}/pin`, { method: "PUT", body: { pinned }, token }));
         toast(pinned ? t("Message épinglé en haut des commentaires") : t("Message désépinglé"));
       });
     }
@@ -3134,7 +3212,7 @@ function setupComments(eventId, me, initial, token, guests) {
       if (!confirm(t("Supprimer ce message ?"))) return;
       sheet.close();
       return withBusy(btn, async () => {
-        draw((await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token })).comments);
+        drawAnswer(await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token }));
         toast(t("Message supprimé"));
       });
     }
@@ -3351,7 +3429,7 @@ function setupComments(eventId, me, initial, token, guests) {
       for (const pic of pending) lines.push(await uploadCommentPicture(eventId, token, pic.file));
       body = [body, ...lines].filter(Boolean).join("\n");
     }
-    let comments;
+    let answer;
     const original = editing && currentComments.find((c) => c.id === editing);
     if (original) {
       // Keep what the text box doesn't show: the quoted message, GIFs and pictures.
@@ -3364,12 +3442,12 @@ function setupComments(eventId, me, initial, token, guests) {
       ]
         .filter(Boolean)
         .join("\n");
-      ({ comments } = await api(`/parties/${eventId}/comments/${original.id}`, { method: "PATCH", body: { body }, token }));
+      answer = await api(`/parties/${eventId}/comments/${original.id}`, { method: "PATCH", body: { body }, token });
       setEdit(null);
     } else {
       if (editing) setEdit(null); // the comment was deleted meanwhile: post it as new
       if (replyTo) body = `[reply:${replyTo}]\n${body}`;
-      ({ comments } = await api(`/parties/${eventId}/comments`, { method: "POST", body: { body }, token }));
+      answer = await api(`/parties/${eventId}/comments`, { method: "POST", body: { body }, token });
     }
     textarea.value = "";
     setReply(null);
@@ -3378,7 +3456,7 @@ function setupComments(eventId, me, initial, token, guests) {
     if (gifPanel) toggle(gifBtn, gifPanel, false);
     lastKey = null;
     list.dataset.ready = "";
-    draw(comments);
+    drawAnswer(answer);
   };
 
   if (gifPanel) {
@@ -3498,6 +3576,8 @@ function setupComments(eventId, me, initial, token, guests) {
       for (const g of guests) people.set(g.id, g.name);
       draw(comments);
     },
+    // Same comments, drawn again: the "x min ago" labels move on.
+    refresh: () => draw(currentComments),
     replyTo: () => replyTo,
     editing: () => editing,
     setEdit(id) {

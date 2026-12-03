@@ -281,6 +281,21 @@ check("token does not work on another event", !!cross.data.preview);
   check("removing twice -> 404", (await call(`/parties/${eventId}/guests/${extra.id}`, { method: "DELETE", token: host.token })).status === 404);
 }
 
+// Live updates: the event revision, here on a database with migration 0015 applied
+// (scripts/smoke-live.mjs has the full set, on a database without the table).
+{
+  const poll = (rev, token = guest.token) => call(`/parties/${eventId}${rev ? `?rev=${encodeURIComponent(rev)}` : ""}`, { token });
+  const rev = (await poll()).data.rev;
+  const idle = await poll(rev);
+  check("poll with the current revision -> only {unchanged: true}", typeof rev === "string" && idle.status === 200 && JSON.stringify(idle.data) === '{"unchanged":true}');
+  check("poll with another revision -> the whole event", (await poll("1.2.3")).data.me?.id === guest.id);
+  await call(`/parties/${eventId}/rsvp`, { method: "PUT", body: { status: "maybe" }, token: host.token });
+  const next = await poll(rev);
+  check("after a write the old revision gets the whole event and a new revision", next.data.guests?.length > 0 && typeof next.data.rev === "string" && next.data.rev !== rev);
+  check("the new revision is unchanged again, for the host too", (await poll(next.data.rev)).data.unchanged === true && (await poll(next.data.rev, host.token)).data.unchanged === true);
+  check("no token + current revision -> preview", !!(await call(`/parties/${eventId}?rev=${encodeURIComponent(next.data.rev)}`)).data.preview);
+}
+
 // My events + deletion
 const mine = await call("/mine", { method: "POST", body: { tokens: [host.token, otherEvent.data.guest.token, "bogus"] } });
 check("my events lists hosted events", mine.data.events?.length === 2 && mine.data.events.every((e) => e.isHost));

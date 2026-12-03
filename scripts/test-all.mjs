@@ -17,7 +17,10 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const wrangler = join(root, "node_modules/wrangler/bin/wrangler.js");
 const tsc = join(root, "node_modules/typescript/bin/tsc");
-const SMOKES = ["smoke.mjs", "smoke-spotify.mjs", "smoke-photos.mjs", "smoke-limits.mjs"]; // limits last
+const SMOKES = ["smoke.mjs", "smoke-spotify.mjs", "smoke-photos.mjs", "smoke-live.mjs", "smoke-limits.mjs"]; // limits last
+// Tables dropped before a script's server starts: production gets no migration applied by
+// itself, so these scripts run on a database without the tables the Worker must create itself.
+const WITHOUT_TABLES = { "smoke-live.mjs": ["event_revs"] };
 const READY_TIMEOUT = 90_000; // wrangler dev's first start on a cold CI machine
 const STEP_TIMEOUT = 180_000;
 
@@ -145,6 +148,12 @@ async function smoke(script) {
     if (!(await run(process.execPath, [wrangler, "d1", "migrations", "apply", "party-invite", "--local", "--persist-to", state], { quiet: true }))) {
       console.error("Applying the migrations to the local database failed.");
       return false;
+    }
+    for (const table of WITHOUT_TABLES[script] || []) {
+      if (!(await run(process.execPath, [wrangler, "d1", "execute", "party-invite", "--local", "--persist-to", state, "--command", `DROP TABLE ${table}`], { quiet: true }))) {
+        console.error(`Dropping the table ${table} from the local database failed.`);
+        return false;
+      }
     }
     const spotify = launch(process.execPath, ["scripts/fake-spotify.mjs"], { quiet: true, extraEnv: { PORT: String(spotifyPort) } });
     const giphy = launch(process.execPath, ["scripts/fake-giphy.mjs"], { quiet: true, extraEnv: { PORT: String(giphyPort) } });

@@ -14,6 +14,7 @@
     "smoke": "node scripts/smoke.mjs",
     "smoke:spotify": "node scripts/smoke-spotify.mjs",
     "smoke:photos": "node scripts/smoke-photos.mjs",
+    "smoke:live": "node scripts/smoke-live.mjs",
     "smoke:limits": "node scripts/smoke-limits.mjs",
     "fake-spotify": "node scripts/fake-spotify.mjs",
     "fake-giphy": "node scripts/fake-giphy.mjs"

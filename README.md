@@ -154,6 +154,44 @@ the migration isn't applied (`CHECKLIST_DDL` in `src/index.ts`); until then the 
 empty. The migration uses `IF NOT EXISTS`, so it can be applied before or after.
 Checks: `npm run smoke` (permissions, the race, merge/remove, the limits).
 
+## Live updates (the event revision)
+
+While an event page is open it polls `GET /api/parties/:id` every 8 seconds (`liveTick` in
+`public/app.js`; nothing is fetched while the tab is hidden). Most of the time nothing has
+changed, so that poll is made cheap: one small database read and an 18-byte answer instead of
+a dozen reads and the whole event.
+
+- **Revision**: each event has a number in `event_revs` that goes up by one after every write.
+  The full event carries it as `rev` (for example `"1234.20300601.111"`: the number, the day in
+  Paris, and which optional features the site has, so a new day or a new setting of the site
+  also counts as a change). The poll sends it back, `GET /api/parties/:id?rev=…`, and gets
+  `{"unchanged": true}` while it is still current. Any other value, or none, gets the whole
+  event as before. Both answers are sent with `Cache-Control: private, no-store`.
+- **Who asks comes first**: the cheap answer is only given to a token that still opens the event
+  (a guest, or the alias of a merged duplicate), checked in the same read. A removed guest, an
+  unknown token or a deleted event gets exactly what it gets without `rev` (the join preview
+  with `removed`, or 404), so the page still throws them out at the next poll.
+- **Where the number goes up**: in one place, the middleware at the top of the routes in
+  `src/index.ts`: after any `POST`/`PUT`/`PATCH`/`DELETE` under `/api/parties/:id` that wasn't
+  refused (status below 400, or a 5xx that may have written something). A new route is covered
+  without doing anything. The exceptions are listed in `NO_REV_BUMP` (calendar tickets, the
+  Spotify consent link, comment pictures before a comment names them: nothing guests see), and
+  the Spotify callback, a `GET` that writes, moves the number on by hand. A write answers with the
+  new revision in `X-Event-Rev`; when it is exactly the one after the page's, the page keeps
+  polling cheaply instead of fetching everything it was just sent.
+- **When in doubt, everything**: no table, no row, a failed bump (it never fails the request),
+  two changes at the same time, an answer that wasn't shown: the page is left without a
+  revision and its next poll fetches the whole event. On top of that the page fetches the whole
+  event anyway once a minute, and at once when the tab comes back or the connection returns.
+  So the worst case of a missed bump is a change that shows after a minute instead of 8 seconds.
+- **No migration needed**: `0015_event_revs.sql` creates the table, and the Worker creates it
+  itself when it isn't there (`EVENT_REVS_DDL`); the row of an event is made the first time
+  someone opens it. The migration uses `IF NOT EXISTS`, so it can be applied before or after.
+
+Checks: `npm run smoke:live` (every kind of write, the refusals, merged and removed guests;
+`npm test` runs it on a database without the table), plus a few lines in the other smoke scripts
+(photos, the Spotify callback).
+
 ## Run locally
 
 ```sh
@@ -161,6 +199,7 @@ npm install
 npm run db:migrate:local
 npm run dev            # http://localhost:8787
 npm run smoke          # in a second terminal: end-to-end API checks
+npm run smoke:live     # the cheap live poll (event revision)
 npm run smoke:limits   # rate limits; run it last (it uses up the quota for a minute)
 npm run typecheck
 ```
@@ -181,9 +220,10 @@ npm test               # everything below, about a minute; needs Node 22.18 or n
    through a variable (`RSVP_LABELS`, `CARDS`…) is not seen by the first rule. An exception
    made on purpose goes in `ALLOWED` in `scripts/check-i18n.mjs`.
 3. The calendar file builder (`npm run test:ics`, unit checks of `src/ics.ts`).
-4. The four smoke scripts (`smoke`, `smoke-spotify`, `smoke-photos`, then `smoke-limits`), each
-   against its own `wrangler dev` with an empty database (migrations applied), plus the fake
-   Spotify and GIPHY. A server per script because rate limits are counted per IP and every
+4. The five smoke scripts (`smoke`, `smoke-spotify`, `smoke-photos`, `smoke-live`, then
+   `smoke-limits`), each against its own `wrangler dev` with an empty database (migrations
+   applied; for `smoke-live` the `event_revs` table is dropped again, to check that the Worker
+   creates it itself, as it must in production), plus the fake Spotify and GIPHY. A server per script because rate limits are counted per IP and every
    local request has the same one: sharing a server, one script would use up the next one's quota.
 
 It needs no Cloudflare account, no secret and no network. It picks free ports and keeps its data
@@ -251,6 +291,7 @@ and `npm run smoke`.
   Also 500 guests per event, 60 comment pictures per guest per hour and 3000 per event.
   Pictures uploaded but never put in a comment are deleted after an hour (at that guest's next upload).
   The Worker creates `rate_limits` and `removed_guests` itself if migration 0012 isn't applied yet.
+  Rate-limit counters don't touch the event's revision (see "Live updates").
 - **"Who brings what" list**: 100 items per event, 80 characters per item, 30 additions per guest
   per minute. Item text is typed by guests: it is escaped when shown. The Worker creates
   `checklist_items` itself if migration 0014 isn't applied yet.
@@ -310,7 +351,9 @@ already know. Guests who joined on the old address stay logged in, and hosts end
 | Method | Path | Auth | What |
 | --- | --- | --- | --- |
 | POST | `/api/parties` | none | Create event `{title, date, time?, address?, description?, hostName}` → `{eventId, guest:{id, token}}` |
-| GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests, joining: {locked}, items: [{id, text, addedBy: {id, name} \| null, claimedBy: {id, name} \| null}], …}` (items: free ones first). Without: `{preview}` for the join screen (`closed`, `locked`, `removed` say why joining is refused) |
+| GET | `/api/parties/:id` | optional | With a valid token: `{event, me, guests, joining: {locked}, items: [{id, text, addedBy: {id, name} \| null, claimedBy: {id, name} \| null}], …, rev}` (items: free ones first; `rev`: the event's revision, `null` if it can't be read). Without: `{preview}` for the join screen (`closed`, `locked`, `removed` say why joining is refused) |
+| GET | `/api/parties/:id?rev=` | optional | The live poll: `{unchanged: true}` when the token is valid and `rev` is still the event's revision; otherwise exactly as without `rev`. See "Live updates" |
+| (any write) | `/api/parties/:id…` | | Answers carry `X-Event-Rev`: the event's revision after the change (not for refused requests and the few writes guests can't see) |
 | POST | `/api/parties/:id/join` | none | `{name}` → `{guest:{id, token}}`. 403 once the party is over (`preview.closed`) or while a host has closed the event to new guests (`preview.locked`) |
 | PUT | `/api/parties/:id/join-settings` | host | `{locked: true \| false}`: close the event to new guests, or reopen it → full event |
 | POST | `/api/parties/:id/calendar` | guest | → `{url, expiresIn}`: a short-lived link to the event's `.ics` file (see "Add to calendar") |

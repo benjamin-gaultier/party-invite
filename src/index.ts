@@ -420,6 +420,110 @@ async function eventGuests(db: D1Database, eventId: string): Promise<GuestRow[]>
   }
 }
 
+// ---------- event revision: cheap live updates ----------
+// The page polls GET /parties/:id every few seconds. Each event has a revision number that goes
+// up after every write (see the middleware below); the full payload carries it as `rev`, the poll
+// sends it back (`?rev=`), and while it still matches the answer is a tiny {unchanged: true}
+// instead of the whole event. Table event_revs (migration 0015); the Worker creates it itself
+// when the migration isn't applied. No table, no row or any doubt always means "send everything".
+const EVENT_REVS_DDL =
+  "CREATE TABLE IF NOT EXISTS event_revs (event_id TEXT PRIMARY KEY REFERENCES events(id) ON DELETE CASCADE, rev INTEGER NOT NULL)";
+
+// What the app sends back: the revision, plus what changes the payload without any write:
+// the day in Paris (the photo album opens "on the day of the party") and which optional
+// features this deployment has (GIFs, pictures, Spotify).
+function revToken(env: Env, rev: number): string {
+  const flags = `${env.GIPHY_API_KEY ? 1 : 0}${env.PHOTOS ? 1 : 0}${spotifyEnabled(env) ? 1 : 0}`;
+  return `${rev}.${todayInParis().replace(/-/g, "")}.${flags}`;
+}
+
+// Creates the event's revision row when it has none (`bump` false), or moves it on by one
+// (`bump` true). A new row starts at a random number, so a table that was lost and made again
+// can't land on a revision a browser still holds. One statement; nothing is written for an
+// event that doesn't exist. Never throws: null means "no revision", and the app then keeps
+// fetching the whole event.
+async function touchRev(env: Env, eventId: string, bump: boolean): Promise<string | null> {
+  const db = env.DB;
+  const seed = (crypto.getRandomValues(new Uint32Array(1))[0] >>> 2) + 1;
+  const run = () =>
+    db
+      .prepare(
+        `INSERT INTO event_revs (event_id, rev) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM events WHERE id = ?1)
+         ON CONFLICT (event_id) DO UPDATE SET rev = rev + ?3 RETURNING rev`,
+      )
+      .bind(eventId, seed, bump ? 1 : 0)
+      .first<{ rev: number }>();
+  try {
+    let row: { rev: number } | null;
+    try {
+      row = await run();
+    } catch (err) {
+      if (!String(err).includes("no such table")) throw err;
+      await db.prepare(EVENT_REVS_DDL).run();
+      row = await run();
+    }
+    return row ? revToken(env, row.rev) : null;
+  } catch (err) {
+    console.error("event revision", err);
+    return null;
+  }
+}
+
+// The revision to send with a full payload. Must be read BEFORE the event's data: a write
+// that lands in between then gives "data newer than its revision", which only costs one more
+// full fetch; the other order could leave a browser with old data and the new revision.
+async function currentRev(env: Env, eventId: string): Promise<string | null> {
+  try {
+    const row = await env.DB.prepare("SELECT rev FROM event_revs WHERE event_id = ?").bind(eventId).first<{ rev: number }>();
+    if (row) return revToken(env, row.rev);
+  } catch (err) {
+    if (!String(err).includes("no such table")) {
+      console.error("event revision", err);
+      return null;
+    }
+  }
+  return touchRev(env, eventId, false);
+}
+
+// The cheap poll: true only when this token still opens the event (as a guest, or through an
+// alias of a merged duplicate) AND the event is still at the revision the app holds. One read.
+// Anything else (removed guest, unknown token, deleted event, another revision, a table that
+// isn't there, a database error) is false: the caller then answers exactly as without `rev`.
+async function pollUnchanged(c: Context<App>, eventId: string, known: string): Promise<boolean> {
+  const hash = await tokenHash(c);
+  if (!hash || known.length > 60) return false;
+  try {
+    const row = await c.env.DB.prepare(
+      `SELECT (SELECT rev FROM event_revs WHERE event_id = ?1) AS rev,
+              (SELECT 1 FROM guests WHERE token_hash = ?2 AND event_id = ?1) AS guest,
+              (SELECT 1 FROM guest_aliases a JOIN guests g ON g.id = a.guest_id WHERE a.token_hash = ?2 AND g.event_id = ?1) AS alias`,
+    )
+      .bind(eventId, hash)
+      .first<{ rev: number | null; guest: number | null; alias: number | null }>();
+    return !!row && typeof row.rev === "number" && (row.guest === 1 || row.alias === 1) && revToken(c.env, row.rev) === known;
+  } catch {
+    return false; // e.g. before migration 0008 or 0015: the full path sorts it out
+  }
+}
+
+// Which event a request has (maybe) changed: any write under /parties/:id that wasn't refused.
+// Listed here are the few writes that change nothing guests see: a calendar ticket and the
+// Spotify consent link (rows of rate_limits / spotify_states), and a comment picture, which
+// shows up only once a comment names it.
+const NO_REV_BUMP = /^\/(calendar|spotify\/connect|comment-images)\/?$/;
+function writtenEvent(c: Context<App>): string | null {
+  if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method)) return null;
+  // 4xx: refused before anything was written. 5xx: something may have been written before it failed.
+  if (c.res.status >= 400 && c.res.status < 500) return null;
+  const m = /^\/api\/parties\/([^/]+)(\/.*)?$/.exec(c.req.path);
+  if (!m || (m[2] && NO_REV_BUMP.test(m[2]))) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
 async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
   const db = env.DB;
   const results = await eventGuests(db, event.id);
@@ -445,8 +549,18 @@ async function fullEvent(env: Env, event: EventRow, me: GuestRow) {
 
 // Security headers for every API response (the pages get theirs from public/_headers,
 // event pages included: see eventPage).
+// Also moves the event's revision on after a write (see "event revision" above), here rather
+// than in each route so a new route can't forget it. The new revision goes back in
+// `X-Event-Rev`, so the app that made the change doesn't have to fetch the whole event again.
 app.use("*", async (c, next) => {
   await next();
+  const written = writtenEvent(c);
+  if (written) {
+    const rev = await touchRev(c.env, written, true); // never throws: a failed bump doesn't fail the request
+    if (rev) c.res.headers.set("X-Event-Rev", rev);
+  }
+  // The event itself is private to its guests and changes all the time: never cached.
+  if (c.req.method === "GET" && /^\/api\/parties\/[^/]+\/?$/.test(c.req.path)) c.res.headers.set("Cache-Control", "private, no-store");
   c.res.headers.set("X-Content-Type-Options", "nosniff");
   c.res.headers.set("X-Frame-Options", "DENY");
   c.res.headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
@@ -491,10 +605,16 @@ app.post("/parties", async (c) => {
 
 // Without a valid guest token: a teaser for the join screen.
 // With one: full event, guest list and who "me" is.
+// With a valid token and `?rev=` still current: {unchanged: true} (the live poll, one read).
 app.get("/parties/:id", async (c) => {
-  const event = await getEvent(c.env.DB, c.req.param("id"));
+  const id = c.req.param("id");
+  const known = c.req.query("rev");
+  if (known && (await pollUnchanged(c, id, known))) return c.json({ unchanged: true });
+  // Before any of the event's data is read (see currentRev). Only for callers with a token.
+  const rev = (await tokenHash(c)) ? await currentRev(c.env, id) : null;
+  const event = await getEvent(c.env.DB, id);
   const me = await currentGuest(c, event.id);
-  if (me) return c.json(await fullEvent(c.env, event, me));
+  if (me) return c.json({ ...(await fullEvent(c.env, event, me)), rev });
   const stats = await withPlusOnesFallback((going) =>
     c.env.DB.prepare(
       `SELECT
@@ -1671,7 +1791,12 @@ app.get("/spotify/callback", async (c) => {
     .first<{ event_id: string; guest_id: string; created_at: number }>();
   if (!row || row.created_at < now() - 900) return c.redirect("/?spotify=expired");
   await c.env.DB.prepare("DELETE FROM spotify_states WHERE state = ?").bind(state).run();
-  const back = (result: string) => c.redirect(`/e/${row.event_id}?spotify=${result}`);
+  // A GET that writes (the playlist link, the Spotify connection), so the middleware doesn't see
+  // it: move the event's revision on here, whichever way this ends.
+  const back = async (result: string) => {
+    await touchRev(c.env, row.event_id, true);
+    return c.redirect(`/e/${row.event_id}?spotify=${result}`);
+  };
   if (getCookie(c, STATE_COOKIE) !== state) return back("error"); // not the browser that started
   setCookie(c, STATE_COOKIE, "", { path: "/api/spotify", maxAge: 0 });
 

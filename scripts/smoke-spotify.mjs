@@ -38,18 +38,33 @@ check("spotify enabled, not connected yet", full.spotify.enabled && !full.spotif
 check("guest cannot connect spotify", (await call(`/parties/${eventId}/spotify/connect`, { method: "POST", token: guest.token })).status === 403);
 check("search before connecting -> 409", (await call(`/parties/${eventId}/spotify/search?q=piaf`, { token: guest.token })).status === 409);
 
+// Live updates (the event revision, see scripts/smoke-live.mjs).
+const poll = async (rev, token = guest.token) => (await call(`/parties/${eventId}${rev ? `?rev=${encodeURIComponent(rev)}` : ""}`, { token })).data;
+let rev = full.rev;
+check("idle poll -> unchanged, with Spotify on", typeof rev === "string" && rev.endsWith("1") && (await poll(rev)).unchanged === true);
 check("consent link opened in another browser is refused", (await connect(eventId, host.token, false)) === `/e/${eventId}?spotify=error`);
 check("still not connected after that", !(await call(`/parties/${eventId}`, { token: host.token })).data.spotify.connected);
+rev = (await poll()).rev;
 const landed = await connect(eventId, host.token);
 check("callback lands back on the event", landed === `/e/${eventId}?spotify=connected`);
+// The callback is a GET that writes: the guest's poll must still see the connection.
+const afterConnect = await poll(rev);
+check("connecting Spotify shows on the guest's next poll", afterConnect.spotify?.connected === true && afterConnect.rev !== rev && afterConnect.event.playlist_url.endsWith("newplaylist123"));
+rev = afterConnect.rev;
+check("then the poll is unchanged again", (await poll(rev)).unchanged === true);
 full = (await call(`/parties/${eventId}`, { token: guest.token })).data;
 check("connected, playlist created and linked", full.spotify.connected && full.event.playlist_url === "https://open.spotify.com/playlist/newplaylist123");
 check("account name shown", full.spotify.accountName === "Camille");
 
 const search = await call(`/parties/${eventId}/spotify/search?q=piaf`, { token: guest.token });
 check("guest searches songs", search.data.tracks?.[0]?.title === "La Vie en rose" && search.data.tracks[0].artists === "Édith Piaf");
+check("a search leaves the revision alone", (await poll(rev, host.token)).unchanged === true);
 const add = await call(`/parties/${eventId}/spotify/songs`, { method: "POST", body: { trackId: "4uLU6hMCjMI75M1A2tKUQC" }, token: guest.token });
 check("guest adds a song", add.status === 201 && add.data.songs[0].addedBy === "Max");
+{
+  const seen = await poll(rev, host.token);
+  check("a new song shows on the host's next poll", seen.spotify?.songs?.length === 1 && seen.rev !== rev);
+}
 const sent = await (await fetch(fake + "/__added")).json();
 check("song was sent to the Spotify playlist", sent.includes("spotify:track:4uLU6hMCjMI75M1A2tKUQC"));
 check("same song twice -> 409", (await call(`/parties/${eventId}/spotify/songs`, { method: "POST", body: { trackId: "4uLU6hMCjMI75M1A2tKUQC" }, token: guest.token })).status === 409);
@@ -67,6 +82,11 @@ check("playlist owned by another account -> not_owner", (await connect(other.eve
 // Changing the playlist link drops the connection.
 await call(`/parties/${eventId}`, { method: "PATCH", body: { playlist_url: "https://open.spotify.com/playlist/xyz" }, token: host.token });
 check("new playlist link needs reconnecting", !(await call(`/parties/${eventId}`, { token: host.token })).data.spotify.connected);
+{
+  const before = (await poll()).rev;
+  const off = await call(`/parties/${eventId}/spotify`, { method: "DELETE", token: host.token });
+  check("disconnecting Spotify moves the revision on", off.status === 200 && !(await poll(before)).unchanged);
+}
 
 console.log(failed ? `\n${failed} check(s) failed` : "\nAll checks passed");
 process.exit(failed ? 1 : 0);
