@@ -939,3 +939,29 @@ button .icon, .btn .icon { vertical-align: -0.2em; }
 
 /* Around the page (overscroll, phone navigation bar): the darkened photo color, not the plain page color. */
 body.has-bg { background: var(--photo-bg, var(--bg)); }
+
+/* FR / EN switch, in the top bar of every page. */
+.lang-switch { display: inline-flex; flex: none; gap: 2px; padding: 3px; border-radius: 999px; background: var(--card); }
+.lang-switch button {
+  min-height: 0;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: 0.02em;
+}
+.lang-switch button[aria-pressed="true"] { background: var(--accent); color: var(--accent-text); }
+.topbar.lang-only { justify-content: flex-end; }
+body.has-bg .topbar.lang-only { background: none; padding: 0; }
+body.has-bg .topbar .lang-switch { background: var(--fill, var(--bg)); }
+body.has-bg .topbar.lang-only .lang-switch { background: var(--card); }
+/* Narrow phones: the greeting gives way so the switch and the bell stay on one line. */
+.topbar > a { flex: none; }
+.topbar .topbar-right { min-width: 0; }
+.topbar .hello { min-width: 0; }
+.topbar .bell { flex: none; }
+.topbar .hello > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

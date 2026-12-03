@@ -1,8 +1,92 @@
 // Party Invite frontend: no framework, no build step.
 // Routes: "/" (create an event), "/mes-evenements" (hosted + joined events) and "/e/:id" (an event).
 
+import { EN } from "./i18n.js";
+
 const app = document.getElementById("app");
 const STORE_KEY = "party-invite:v1";
+
+// ---------- language ----------
+// French or English. The FR / EN switch (saved in this browser) wins; otherwise the first
+// French or English entry in the browser's languages decides, English when there is neither.
+// The French text stays in the code; t() swaps in the English from i18n.js (keyed by the French).
+
+const LANG_KEY = "party-invite:lang";
+
+function savedLang() {
+  try {
+    const v = localStorage.getItem(LANG_KEY);
+    return v === "fr" || v === "en" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function browserLang() {
+  const list = navigator.languages?.length ? navigator.languages : [navigator.language || ""];
+  for (const l of list) {
+    const code = String(l).toLowerCase();
+    if (code.startsWith("fr")) return "fr";
+    if (code.startsWith("en")) return "en";
+  }
+  return "en";
+}
+
+let LANG = savedLang() || browserLang();
+document.documentElement.lang = LANG;
+
+// French text missing from i18n.js (English mode only), to spot forgotten strings from the console.
+const missingEn = new Set();
+globalThis.__missingEn = missingEn;
+
+// t("Bonjour {name}", { name }) → the English when the app is in English, else the French.
+function t(fr, vars) {
+  let s = fr;
+  if (LANG === "en") {
+    if (Object.hasOwn(EN, fr)) s = EN[fr];
+    else missingEn.add(fr);
+  }
+  return vars ? s.replace(/\{(\w+)\}/g, (m, k) => (Object.hasOwn(vars, k) ? String(vars[k]) : m)) : s;
+}
+
+// Singular or plural ("{n}" is the count): French uses the plural from 2, English for anything but 1.
+function tn(n, one, many, vars) {
+  const plural = LANG === "en" ? n !== 1 : n > 1;
+  return t(plural ? many : one, { n, ...vars });
+}
+
+const locale = () => (LANG === "en" ? "en-GB" : "fr-FR");
+
+function setLang(lang) {
+  if (lang === LANG) return;
+  LANG = lang;
+  document.documentElement.lang = lang;
+  try {
+    localStorage.setItem(LANG_KEY, lang);
+  } catch {
+    // Storage blocked: the choice lasts until the page is reloaded.
+  }
+  // Redraw the page in the new language. The event page redraws from what it has (keeping
+  // the scroll position and the comment being typed); other pages go through the router.
+  document.querySelectorAll("dialog").forEach((d) => d.close());
+  if (space && document.body.contains(space.list)) {
+    const y = window.scrollY;
+    renderSpace(space.eventId, space.data);
+    window.scrollTo(0, y);
+  } else route();
+}
+
+// The small FR / EN switch shown in the top bar of every page.
+function langSwitch() {
+  const btn = (lang, label, name) =>
+    `<button type="button" data-lang="${lang}" lang="${lang}" aria-pressed="${LANG === lang}" aria-label="${name}" title="${name}">${label}</button>`;
+  return `<span class="lang-switch" role="group" aria-label="${esc(t("Langue"))}">${btn("fr", "FR", "Français")}${btn("en", "EN", "English")}</span>`;
+}
+
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-lang]");
+  if (btn) setLang(btn.dataset.lang);
+});
 
 // ---------- local identity ----------
 // Per event we keep { guestId, token, name, title, date, time, isHost }. The token is what
@@ -103,18 +187,18 @@ if (!MOVING) importFromOldAddress();
 // ---------- api ----------
 
 async function api(path, { method = "GET", body, token } = {}) {
-  const headers = {};
+  const headers = { "X-Lang": LANG };
   if (body) headers["Content-Type"] = "application/json";
   if (token) headers.Authorization = `Bearer ${token}`;
   let res;
   try {
     res = await fetch(`/api${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
   } catch {
-    throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion, ou désactivez votre bloqueur de pubs pour ce site.");
+    throw new Error(t("Impossible de joindre le serveur. Vérifiez votre connexion, ou désactivez votre bloqueur de pubs pour ce site."));
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `Erreur (${res.status})`);
+    const err = new Error(data.error || t("Erreur ({status})", { status: res.status }));
     err.status = res.status;
     throw err;
   }
@@ -137,7 +221,7 @@ function toast(message, ms = 2500) {
 function formatWhen(date, time) {
   if (!date) return "";
   const [y, m, d] = date.split("-").map(Number);
-  const day = new Date(y, m - 1, d).toLocaleDateString("fr-FR", {
+  const day = new Date(y, m - 1, d).toLocaleDateString(locale(), {
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -145,8 +229,8 @@ function formatWhen(date, time) {
   });
   if (!time) return day;
   const [hh, mm] = time.split(":").map(Number);
-  const t = new Date(2000, 0, 1, hh, mm).toLocaleTimeString("fr-FR", { hour: "numeric", minute: "2-digit" });
-  return `${day} · ${t}`;
+  const hour = new Date(2000, 0, 1, hh, mm).toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" });
+  return `${day} · ${hour}`;
 }
 
 // "J-12", "Demain !", "C'est aujourd'hui", or how long ago.
@@ -155,11 +239,11 @@ function countdown(date) {
   const [y, m, d] = date.split("-").map(Number);
   const today = new Date();
   const days = Math.round((new Date(y, m - 1, d) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000);
-  if (days === 0) return "C'est aujourd'hui";
-  if (days === 1) return "Demain !";
-  if (days > 1) return `J-${days}`;
-  if (days === -1) return "C'était hier";
-  return `C'était il y a ${-days} jours`;
+  if (days === 0) return t("C'est aujourd'hui");
+  if (days === 1) return t("Demain !");
+  if (days > 1) return t("J-{n}", { n: days });
+  if (days === -1) return t("C'était hier");
+  return t("C'était il y a {n} jours", { n: -days });
 }
 
 // Colored initials bubble, same color for the same name everywhere.
@@ -279,21 +363,21 @@ function spotifyEmbed(url) {
 }
 
 function musicLabel(url) {
-  return /spotify\.(com|link)/.test(url) ? "Ouvrir dans Spotify" : "Ouvrir la playlist";
+  return /spotify\.(com|link)/.test(url) ? t("Ouvrir dans Spotify") : t("Ouvrir la playlist");
 }
 
 // D1 stores UTC as "YYYY-MM-DD HH:MM:SS".
 function formatAgo(sqlDate) {
   const then = new Date(sqlDate.replace(" ", "T") + "Z");
   const mins = Math.round((Date.now() - then) / 60000);
-  if (mins < 1) return "à l'instant";
-  if (mins < 60) return `il y a ${mins} min`;
+  if (mins < 1) return t("à l'instant");
+  if (mins < 60) return t("il y a {n} min", { n: mins });
   const sameDay = then.toDateString() === new Date().toDateString();
   return sameDay
-    ? then.toLocaleTimeString("fr-FR", { hour: "numeric", minute: "2-digit" })
-    : then.toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) +
+    ? then.toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" })
+    : then.toLocaleDateString(locale(), { day: "numeric", month: "short" }) +
         " · " +
-        then.toLocaleTimeString("fr-FR", { hour: "numeric", minute: "2-digit" });
+        then.toLocaleTimeString(locale(), { hour: "numeric", minute: "2-digit" });
 }
 
 function shareUrl(eventId) {
@@ -319,17 +403,17 @@ async function withBusy(button, fn) {
 // Fields shared by the create and edit forms.
 function extraFields(event = {}) {
   return `
-      <label>Thème / dress code <span class="muted">(facultatif)</span>
-        <input name="theme" maxlength="200" placeholder="Les arrêts de métro de Paris" value="${esc(event.theme)}">
+      <label>${t("Thème / dress code")} <span class="muted">${t("(facultatif)")}</span>
+        <input name="theme" maxlength="200" placeholder="${esc(t("Les arrêts de métro de Paris"))}" value="${esc(event.theme)}">
       </label>
       <fieldset class="stack">
-        <legend>${icon("music")} Playlist <span class="muted">(facultatif)</span></legend>
-        <label>Lien de la playlist Spotify
+        <legend>${icon("music")} ${t("Playlist")} <span class="muted">${t("(facultatif)")}</span></legend>
+        <label>${t("Lien de la playlist Spotify")}
           <input name="playlist_url" type="url" maxlength="500" inputmode="url" placeholder="https://open.spotify.com/playlist/…" value="${esc(event.playlist_url)}">
         </label>
-        <p class="muted small hint">Astuce : dans Spotify, ouvrez la playlist → ⋯ → <em>Inviter des collaborateurs</em> et collez ce lien, pour que les invités puissent ajouter des chansons.</p>
-        <label>Message pour les invités
-          <input name="playlist_note" maxlength="300" placeholder="Ajoutez vos chansons françaises préférées" value="${esc(event.playlist_note)}">
+        <p class="muted small hint">${t("Astuce : dans Spotify, ouvrez la playlist → ⋯ → <em>Inviter des collaborateurs</em> et collez ce lien, pour que les invités puissent ajouter des chansons.")}</p>
+        <label>${t("Message pour les invités")}
+          <input name="playlist_note" maxlength="300" placeholder="${esc(t("Ajoutez vos chansons françaises préférées"))}" value="${esc(event.playlist_note)}">
         </label>
       </fieldset>`;
 }
@@ -618,7 +702,7 @@ async function resizeImage(file) {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
     if (blob && blob.size <= 950_000) return blob;
   }
-  throw new Error("Cette image est trop lourde, essayez-en une autre.");
+  throw new Error(t("Cette image est trop lourde, essayez-en une autre."));
 }
 
 async function uploadBackground(eventId, token, blob) {
@@ -626,14 +710,14 @@ async function uploadBackground(eventId, token, blob) {
   try {
     res = await fetch(`/api/parties/${eventId}/background`, {
       method: "PUT",
-      headers: { "Content-Type": blob.type, Authorization: `Bearer ${token}` },
+      headers: { "Content-Type": blob.type, Authorization: `Bearer ${token}`, "X-Lang": LANG },
       body: blob,
     });
   } catch {
-    throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion.");
+    throw new Error(t("Impossible de joindre le serveur. Vérifiez votre connexion."));
   }
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || `Erreur (${res.status})`);
+  if (!res.ok) throw new Error(data.error || t("Erreur ({status})", { status: res.status }));
   return data;
 }
 
@@ -652,10 +736,10 @@ function addCardButtons() {
   if (!space.data?.me?.isHost) return;
   for (const el of app.querySelectorAll("[data-card]")) {
     if (el.querySelector(":scope > .card-edit")) continue;
-    const name = CARDS.find(([k]) => k === el.dataset.card)?.[1] || "";
+    const name = t(CARDS.find(([k]) => k === el.dataset.card)?.[1] || "");
     el.insertAdjacentHTML(
       "beforeend",
-      `<button type="button" class="card-edit" data-card-edit="${el.dataset.card}" aria-label="Style et disposition : ${esc(name)}" title="Style et disposition">Aa</button>`,
+      `<button type="button" class="card-edit" data-card-edit="${el.dataset.card}" aria-label="${esc(t("Style et disposition : {name}", { name }))}" title="${esc(t("Style et disposition"))}">Aa</button>`,
     );
   }
 }
@@ -716,7 +800,7 @@ function setupCardStyle(eventId, token) {
     editingCard = k;
     cards = parseStyle(saved()).cards;
     loadFonts(Object.keys(FONTS)); // so each choice shows right away
-    panel.querySelector("#card-style-title").textContent = `Aa · ${CARDS.find(([c]) => c === k)?.[1] || ""}`;
+    panel.querySelector("#card-style-title").textContent = `Aa · ${t(CARDS.find(([c]) => c === k)?.[1] || "")}`;
     panel.hidden = false;
     const el = cardEl();
     el?.classList.add("card-editing");
@@ -758,7 +842,7 @@ function setupCardStyle(eventId, token) {
       key = null;
       editingCard = null;
       renderSpace(eventId, data);
-      toast("Style enregistré");
+      toast(t("Style enregistré"));
     }),
   );
   addCardButtons();
@@ -786,7 +870,7 @@ function setupBackgroundControl(eventId, token) {
   const save = (btn) =>
     withBusy(btn, async () => {
       renderSpace(eventId, await api(`/parties/${eventId}/color`, { method: "PUT", body: { color: serializeStyle(style) }, token }));
-      toast("Couleurs mises à jour");
+      toast(t("Couleurs mises à jour"));
     });
   picker.addEventListener("click", (ev) => {
     const swatch = ev.target.closest("[data-color]");
@@ -820,20 +904,20 @@ function setupBackgroundControl(eventId, token) {
     const file = fileInput.files[0];
     if (!file) return;
     withBusy(change, async () => {
-      change.textContent = "Envoi…";
+      change.textContent = t("Envoi…");
       try {
         renderSpace(eventId, await uploadBackground(eventId, token, await resizeImage(file)));
-        toast("Image de fond mise à jour");
+        toast(t("Image de fond mise à jour"));
       } finally {
-        change.innerHTML = `${icon("image")} Changer le fond`;
+        change.innerHTML = `${icon("image")} ${t("Changer le fond")}`;
       }
     });
   });
   document.getElementById("bg-remove")?.addEventListener("click", (ev) => {
-    if (!confirm("Retirer l'image de fond ?")) return;
+    if (!confirm(t("Retirer l'image de fond ?"))) return;
     withBusy(ev.currentTarget, async () => {
       renderSpace(eventId, await api(`/parties/${eventId}/background`, { method: "DELETE", token }));
-      toast("Image de fond retirée");
+      toast(t("Image de fond retirée"));
     });
   });
 }
@@ -849,32 +933,32 @@ function renderHome() {
   const count = Object.keys(store.events).length;
 
   app.innerHTML = `
-    ${count ? `<nav class="topbar"><span></span><a href="/mes-evenements">${icon("calendar")} Mes événements <span class="count">${count}</span></a></nav>` : ""}
+    ${count ? `<nav class="topbar"><span></span><span class="topbar-right"><a href="/mes-evenements">${icon("calendar")} ${t("Mes événements")} <span class="count">${count}</span></a>${langSwitch()}</span></nav>` : `<nav class="topbar lang-only">${langSwitch()}</nav>`}
     <header class="hero">
       <div class="hero-icon">${icon("party")}</div>
-      <h1>Organisez une soirée</h1>
-      <p class="muted">Créez un événement, partagez un lien. Les invités rejoignent avec leur prénom, sans appli ni compte.</p>
+      <h1>${t("Organisez une soirée")}</h1>
+      <p class="muted">${t("Créez un événement, partagez un lien. Les invités rejoignent avec leur prénom, sans appli ni compte.")}</p>
     </header>
 
     <form id="create" class="card stack" autocomplete="off">
-      <label>C'est quoi l'occasion ?
-        <input name="title" required maxlength="120" placeholder="L'anniversaire de Banu">
+      <label>${t("C'est quoi l'occasion ?")}
+        <input name="title" required maxlength="120" placeholder="${esc(t("L'anniversaire de Banu"))}">
       </label>
       <div class="row">
-        <label>Date <input name="date" type="date" required min="${today}"></label>
-        <label>Heure <input name="time" type="time"></label>
+        <label>${t("Date")} <input name="date" type="date" required min="${today}"></label>
+        <label>${t("Heure")} <input name="time" type="time"></label>
       </div>
-      <label>Adresse
-        <input name="address" maxlength="300" placeholder="Rue, ville">
+      <label>${t("Adresse")}
+        <input name="address" maxlength="300" placeholder="${esc(t("Rue, ville"))}">
       </label>
-      <label>Détails <span class="muted">(facultatif)</span>
-        <textarea name="description" rows="3" maxlength="2000" placeholder="Apportez une bouteille, déguisements bienvenus…"></textarea>
+      <label>${t("Détails")} <span class="muted">${t("(facultatif)")}</span>
+        <textarea name="description" rows="3" maxlength="2000" placeholder="${esc(t("Apportez une bouteille, déguisements bienvenus…"))}"></textarea>
       </label>
       ${extraFields()}
-      <label>Votre prénom
-        <input name="hostName" required maxlength="40" placeholder="Pour que les invités sachent qui reçoit" value="${esc(store.lastName)}">
+      <label>${t("Votre prénom")}
+        <input name="hostName" required maxlength="40" placeholder="${esc(t("Pour que les invités sachent qui reçoit"))}" value="${esc(store.lastName)}">
       </label>
-      <button class="primary" type="submit">Créer l'événement et obtenir le lien</button>
+      <button class="primary" type="submit">${t("Créer l'événement et obtenir le lien")}</button>
     </form>
 
   `;
@@ -905,16 +989,16 @@ function renderHome() {
 function renderMine() {
   setBackground(null, 0);
   applyColor("");
-  document.title = "Mes événements · Party Invite";
+  document.title = `${t("Mes événements")} · Party Invite`;
   const today = new Date().toISOString().slice(0, 10);
 
   const draw = (events, offline = false) => {
     const sorted = [...events].sort((a, b) => `${a.date} ${a.time || ""}`.localeCompare(`${b.date} ${b.time || ""}`));
     const item = (e) => `<li><a class="event-link ${e.date && e.date < today ? "past" : ""}" href="/e/${esc(e.id)}">
-        <strong>${esc(e.title || "Événement sans titre")}</strong>
+        <strong>${esc(e.title || t("Événement sans titre"))}</strong>
         <span class="muted small">${esc(formatWhen(e.date, e.time))}${e.date && e.date >= today ? ` · ${esc(countdown(e.date))}` : ""}</span>
-        ${e.going ? `<span class="muted small">${icon("users")} ${e.going} ${e.going > 1 ? "viennent" : "vient"}</span>` : ""}
-        ${!e.isHost && e.rsvp ? `<span class="small">${icon(RSVP_ICON[e.rsvp])} ${RSVP_LABELS[e.rsvp]}</span>` : ""}
+        ${e.going ? `<span class="muted small">${icon("users")} ${tn(e.going, "{n} vient", "{n} viennent")}</span>` : ""}
+        ${!e.isHost && e.rsvp ? `<span class="small">${icon(RSVP_ICON[e.rsvp])} ${t(RSVP_LABELS[e.rsvp])}</span>` : ""}
       </a></li>`;
     // Upcoming first (soonest on top), then past events (most recent on top).
     const ordered = (list) => [...list.filter((e) => !e.date || e.date >= today), ...list.filter((e) => e.date && e.date < today).reverse()];
@@ -923,12 +1007,12 @@ function renderMine() {
         ${list.length ? `<ul class="events">${ordered(list).map(item).join("")}</ul>` : `<p class="muted small">${empty}</p>`}
       </section>`;
     app.innerHTML = `
-      <nav class="topbar"><a href="/">← Créer un événement</a></nav>
-      <header class="hero"><div class="hero-icon">${icon("calendar")}</div><h1>Mes événements</h1>
-        <p class="muted small">Les événements que vous avez ouverts dans ce navigateur.</p></header>
-      ${offline ? `<p class="muted small center">Hors ligne : liste enregistrée sur cet appareil.</p>` : ""}
-      ${section(`${icon("crown")} J'organise`, sorted.filter((e) => e.isHost), `Aucun pour l'instant. <a href="/">Créez un événement</a> !`)}
-      ${section(`${icon("mail")} Je suis invité·e`, sorted.filter((e) => !e.isHost), "Quand quelqu'un vous envoie un lien et que vous le rejoignez, il apparaîtra ici.")}
+      <nav class="topbar"><a href="/">← ${t("Créer un événement")}</a>${langSwitch()}</nav>
+      <header class="hero"><div class="hero-icon">${icon("calendar")}</div><h1>${t("Mes événements")}</h1>
+        <p class="muted small">${t("Les événements que vous avez ouverts dans ce navigateur.")}</p></header>
+      ${offline ? `<p class="muted small center">${t("Hors ligne : liste enregistrée sur cet appareil.")}</p>` : ""}
+      ${section(`${icon("crown")} ${t("J'organise")}`, sorted.filter((e) => e.isHost), t(`Aucun pour l'instant. <a href="/">Créez un événement</a> !`))}
+      ${section(`${icon("mail")} ${t("Je suis invité·e")}`, sorted.filter((e) => !e.isHost), t("Quand quelqu'un vous envoie un lien et que vous le rejoignez, il apparaîtra ici."))}
     `;
   };
 
@@ -959,7 +1043,7 @@ async function renderEvent(eventId) {
   try {
     data = await api(`/parties/${eventId}`, { token: identity?.token });
   } catch (err) {
-    return renderMessage(err.status === 404 ? "Cet événement n'existe pas (ou le lien est incomplet)." : err.message);
+    return renderMessage(err.status === 404 ? t("Cet événement n'existe pas (ou le lien est incomplet).") : err.message);
   }
 
   if (data.preview) {
@@ -975,24 +1059,26 @@ function renderJoin(eventId, preview) {
   applyColor(preview.color);
   document.title = `${preview.title} · Party Invite`;
   const store = loadStore();
+  const hosts = preview.hostName || "";
   app.innerHTML = `
+    <nav class="topbar lang-only">${langSwitch()}</nav>
     ${eventHero(
       eventId,
       preview,
-      `<p class="hero-invite">${icon("mail")} ${preview.hostName ? `${esc(preview.hostName)} vous ${preview.hostName.includes(" et ") ? "invitent" : "invite"} à` : "Vous êtes invité·e à"}</p>`,
+      `<p class="hero-invite">${icon("mail")} ${hosts ? (hosts.includes(" et ") ? t("{name} vous invitent à", { name: esc(hosts) }) : t("{name} vous invite à", { name: esc(hosts) })) : t("Vous êtes invité·e à")}</p>`,
     )}
     ${preview.closed ? `
     <div class="card stack center">
-      <p><strong>Cette soirée est passée.</strong></p>
-      <p class="muted small">Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.</p>
+      <p><strong>${t("Cette soirée est passée.")}</strong></p>
+      <p class="muted small">${t("Seuls les invités qui s'étaient inscrits peuvent encore ouvrir la page. Ouvrez le lien depuis le téléphone ou le navigateur que vous aviez utilisé, ou demandez à l'organisateur.")}</p>
     </div>` : `
-    ${preview.going ? `<p class="center muted small going-line">${icon("users")} ${preview.going} ${preview.going > 1 ? "personnes viennent" : "personne vient"} déjà</p>` : ""}
+    ${preview.going ? `<p class="center muted small going-line">${icon("users")} ${tn(preview.going, "{n} personne vient déjà", "{n} personnes viennent déjà")}</p>` : ""}
     <form id="join" class="card stack" autocomplete="off">
-      <label>Comment vous appelez-vous ?
-        <input name="name" required maxlength="40" placeholder="Votre prénom" value="${esc(store.lastName)}" autofocus>
+      <label>${t("Comment vous appelez-vous ?")}
+        <input name="name" required maxlength="40" placeholder="${esc(t("Votre prénom"))}" value="${esc(store.lastName)}" autofocus>
       </label>
-      <button class="primary" type="submit">Rejoindre la soirée</button>
-      <p class="muted small center">Pas besoin de compte. Ce navigateur se souviendra de vous.</p>
+      <button class="primary" type="submit">${t("Rejoindre la soirée")}</button>
+      <p class="muted small center">${t("Pas besoin de compte. Ce navigateur se souviendra de vous.")}</p>
     </form>`}
   `;
   const form = document.getElementById("join");
@@ -1008,6 +1094,7 @@ function renderJoin(eventId, preview) {
   });
 }
 
+// French text, shown through t().
 const RSVP_LABELS = { going: "Je viens", maybe: "Peut-être", not_going: "Je ne peux pas" };
 const RSVP_ICON = { going: "check", maybe: "help", not_going: "x" };
 // Button labels answer the card's question "Vous venez ?", so they stay short and balanced.
@@ -1020,15 +1107,14 @@ const PLUS_ONES_CAP = 10; // the server's per-guest cap, also the host's "Sans l
 const PLUS_ONES_CHOICES = [[0, "Aucun"], [1, "+1"], [2, "+2"], [3, "+3"], [5, "+5"], [PLUS_ONES_CAP, "Sans limite"]];
 const comingWith = (g) => (g.rsvp === "going" || g.rsvp === "maybe" ? g.plusOnes || [] : []);
 const headcount = (list) => list.reduce((n, g) => n + 1 + comingWith(g).length, 0);
-const plural = (n, word) => `${n} ${word}${n > 1 ? "s" : ""}`;
-const andList = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")} et ${parts.at(-1)}` : parts[0] || "");
+const andList = (parts) => (parts.length > 1 ? `${parts.slice(0, -1).join(", ")}${t(" et ")}${parts.at(-1)}` : parts[0] || "");
 
 // "Léa, Tom et 1 autre personne" / "2 personnes"
 function companionsText(names) {
   const named = names.map((n) => n.trim()).filter(Boolean);
   const unnamed = names.length - named.length;
   if (!unnamed) return andList(named);
-  return andList([...named, named.length ? `${plural(unnamed, "autre personne")}` : plural(unnamed, "personne")]);
+  return andList([...named, named.length ? tn(unnamed, "{n} autre personne", "{n} autre personnes") : tn(unnamed, "{n} personne", "{n} personnes")]);
 }
 
 // How many companions I may bring: the host's rule, hosts themselves only the app's cap.
@@ -1044,21 +1130,21 @@ function plusOnesHtml(data) {
   const named = mine.some((x) => x.trim());
   return `<div class="plus-ones">
       <div class="plus-row">
-        <span class="plus-label">${icon("userPlus")}<span>${n ? `Avec ${plural(n, "personne")}` : "Avec quelqu'un&nbsp;?"}</span></span>
-        <div class="stepper" role="group" aria-label="Nombre d'accompagnants">
-          <button type="button" data-plus="-1" aria-label="Une personne de moins" ${n ? "" : "disabled data-off"}>${icon("minus")}</button>
+        <span class="plus-label">${icon("userPlus")}<span>${n ? tn(n, "Avec {n} personne", "Avec {n} personnes") : t("Avec quelqu'un&nbsp;?")}</span></span>
+        <div class="stepper" role="group" aria-label="${esc(t("Nombre d'accompagnants"))}">
+          <button type="button" data-plus="-1" aria-label="${esc(t("Une personne de moins"))}" ${n ? "" : "disabled data-off"}>${icon("minus")}</button>
           <output aria-live="polite">+${n}</output>
-          <button type="button" data-plus="1" aria-label="Une personne de plus" ${n >= limit ? "disabled data-off" : ""}>${icon("plus")}</button>
+          <button type="button" data-plus="1" aria-label="${esc(t("Une personne de plus"))}" ${n >= limit ? "disabled data-off" : ""}>${icon("plus")}</button>
         </div>
       </div>
       ${
         n
-          ? `<button type="button" class="plus-names" id="plus-names">${named ? `<span>${esc(companionsText(mine))}</span><span class="plus-edit">${icon("pencil")}<span>Modifier</span></span>` : `<span class="muted">Prénoms facultatifs</span><span class="plus-edit">${icon("pencil")}<span>Ajouter</span></span>`}</button>`
+          ? `<button type="button" class="plus-names" id="plus-names">${named ? `<span>${esc(companionsText(mine))}</span><span class="plus-edit">${icon("pencil")}<span>${t("Modifier")}</span></span>` : `<span class="muted">${t("Prénoms facultatifs")}</span><span class="plus-edit">${icon("pencil")}<span>${t("Ajouter")}</span></span>`}</button>`
           : limit < PLUS_ONES_CAP
-            ? `<p class="muted small plus-hint">Jusqu'à ${plural(limit, "accompagnant")} par invité.</p>`
+            ? `<p class="muted small plus-hint">${tn(limit, "Jusqu'à {n} accompagnant par invité.", "Jusqu'à {n} accompagnants par invité.")}</p>`
             : ""
       }
-      ${n > limit ? `<p class="muted small plus-hint">L'hôte limite maintenant à ${limit ? `+${limit}` : "aucun accompagnant"} par invité.</p>` : ""}
+      ${n > limit ? `<p class="muted small plus-hint">${limit ? t("L'hôte limite maintenant à +{n} par invité.", { n: limit }) : t("L'hôte limite maintenant à aucun accompagnant par invité.")}</p>` : ""}
     </div>`;
 }
 
@@ -1074,20 +1160,20 @@ function plusOnesDialog(eventId, token) {
   dlg.className = "card guest-menu plus-dialog";
   const draw = () => {
     dlg.innerHTML = `
-      <h2>${icon("userPlus")} Qui vient avec vous&nbsp;?</h2>
-      <p class="muted small">Les prénoms sont facultatifs : ils apparaîtront dans la liste des invités.</p>
+      <h2>${icon("userPlus")} ${t("Qui vient avec vous&nbsp;?")}</h2>
+      <p class="muted small">${t("Les prénoms sont facultatifs : ils apparaîtront dans la liste des invités.")}</p>
       <form method="dialog" class="plus-form">
         ${names
           .map(
             (n, i) => `<div class="plus-name-row">
-              <input name="n${i}" value="${esc(n)}" maxlength="40" placeholder="Prénom de la personne ${i + 1}" aria-label="Prénom de la personne ${i + 1}" autocomplete="off" enterkeyhint="${i === names.length - 1 ? "done" : "next"}">
-              <button type="button" class="icon-btn" data-remove="${i}" aria-label="Retirer la personne ${i + 1}">${icon("x")}</button>
+              <input name="n${i}" value="${esc(n)}" maxlength="40" placeholder="${esc(t("Prénom de la personne {n}", { n: i + 1 }))}" aria-label="${esc(t("Prénom de la personne {n}", { n: i + 1 }))}" autocomplete="off" enterkeyhint="${i === names.length - 1 ? "done" : "next"}">
+              <button type="button" class="icon-btn" data-remove="${i}" aria-label="${esc(t("Retirer la personne {n}", { n: i + 1 }))}">${icon("x")}</button>
             </div>`,
           )
           .join("")}
-        ${names.length < limit ? `<button type="button" class="link small plus-add" data-add>${icon("plus")} Ajouter une personne</button>` : ""}
-        <button class="primary" type="submit">Enregistrer</button>
-        <button type="button" class="link" data-close>Annuler</button>
+        ${names.length < limit ? `<button type="button" class="link small plus-add" data-add>${icon("plus")} ${t("Ajouter une personne")}</button>` : ""}
+        <button class="primary" type="submit">${t("Enregistrer")}</button>
+        <button type="button" class="link" data-close>${t("Annuler")}</button>
       </form>`;
   };
   const read = () => names.forEach((_, i) => (names[i] = dlg.querySelector(`[name="n${i}"]`)?.value ?? names[i]));
@@ -1156,10 +1242,10 @@ function spaceHtml(eventId, data, identity) {
     const list = comingWith(g);
     const named = list.map((n) => n.trim()).filter(Boolean);
     const unnamed = list.length - named.length;
-    const by = esc(g.id === me.id ? "vous" : g.name);
+    const by = esc(g.id === me.id ? t("vous") : g.name);
     return [
-      ...named.map((n) => `<li class="companion" title="Vient avec ${by}">${avatar(n, "sm")}${esc(n)} <span class="badge">avec ${by}</span></li>`),
-      unnamed ? `<li class="companion anon" title="${plural(unnamed, "personne")} avec ${by}"><span class="avatar sm more">+${unnamed}</span><span class="badge">avec ${by}</span></li>` : "",
+      ...named.map((n) => `<li class="companion" title="${t("Vient avec {name}", { name: by })}">${avatar(n, "sm")}${esc(n)} <span class="badge">${t("avec {name}", { name: by })}</span></li>`),
+      unnamed ? `<li class="companion anon" title="${tn(unnamed, "{n} personne avec {name}", "{n} personnes avec {name}", { name: by })}"><span class="avatar sm more">+${unnamed}</span><span class="badge">${t("avec {name}", { name: by })}</span></li>` : "",
     ].join("");
   };
   const guestList = (key, label) =>
@@ -1168,7 +1254,7 @@ function spaceHtml(eventId, data, identity) {
          <ul class="guests">${groups[key]
            .map(
              (g) => {
-               const inner = `${avatar(g.name, "sm")}${esc(g.name)}${g.isHost ? ' <span class="badge">hôte</span>' : ""}${g.id === me.id ? ' <span class="badge you">vous</span>' : ""}`;
+               const inner = `${avatar(g.name, "sm")}${esc(g.name)}${g.isHost ? ` <span class="badge">${t("hôte")}</span>` : ""}${g.id === me.id ? ` <span class="badge you">${t("vous")}</span>` : ""}`;
                return (me.isHost && g.id !== me.id
                  ? `<li><button class="guest-chip" data-host-toggle="${esc(g.id)}" data-name="${esc(g.name)}" data-is-host="${g.isHost ? 1 : 0}">${inner}</button></li>`
                  : `<li>${inner}</li>`) + companions(g);
@@ -1181,29 +1267,29 @@ function spaceHtml(eventId, data, identity) {
   const style = parseStyle(event.color);
 
   return `
-    <nav class="topbar"><a href="/mes-evenements">← Mes événements</a><span class="topbar-right"><span class="hello">${avatar(me.name, "sm")} Salut ${esc(me.name)}</span><button class="bell" id="bell" aria-expanded="false" aria-label="Notifications">${icon("bell")}<span class="bell-count" id="bell-count" hidden></span></button></span></nav>
+    <nav class="topbar"><a href="/mes-evenements">← ${t("Mes événements")}</a><span class="topbar-right"><span class="hello">${avatar(me.name, "sm")} <span>${t("Salut {name}", { name: esc(me.name) })}</span></span>${langSwitch()}<button class="bell" id="bell" aria-expanded="false" aria-label="${esc(t("Notifications"))}">${icon("bell")}<span class="bell-count" id="bell-count" hidden></span></button></span></nav>
     <div class="notif-panel card" id="notif-panel" hidden></div>
 
     ${live("hero", eventHero(
       eventId,
       event,
       groups.going.length
-        ? `<p class="hero-going">${faces(groups.going)} <span>${headcount(groups.going)} ${headcount(groups.going) > 1 ? "viennent" : "vient"}</span></p>`
+        ? `<p class="hero-going">${faces(groups.going)} <span>${tn(headcount(groups.going), "{n} vient", "{n} viennent")}</span></p>`
         : "",
     ))}
 
     ${
       me.isHost
         ? `<section class="card share ${identity?.justCreated ? "highlight" : ""}">
-            <h2>${identity?.justCreated ? "Votre événement est en ligne&nbsp;!" : "Invitez du monde"}</h2>
-            <p class="muted small">Toute personne ayant ce lien peut rejoindre.</p>
+            <h2>${identity?.justCreated ? t("Votre événement est en ligne&nbsp;!") : t("Invitez du monde")}</h2>
+            <p class="muted small">${t("Toute personne ayant ce lien peut rejoindre.")}</p>
             <div class="share-row">
               <input readonly value="${esc(shareUrl(eventId))}" id="share-url">
-              <button id="copy">Copier</button>
+              <button id="copy">${t("Copier")}</button>
             </div>
             <div class="share-buttons">
               <a class="btn whatsapp" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(`${event.title} ${shareUrl(eventId)}`)}">WhatsApp</a>
-              <button id="native-share" hidden>Partager…</button>
+              <button id="native-share" hidden>${t("Partager…")}</button>
             </div>
           </section>`
         : ""
@@ -1216,27 +1302,27 @@ function spaceHtml(eventId, data, identity) {
               event.address
                 ? `<div class="place">
                     <span class="place-icon">${icon("pin")}</span>
-                    <span class="place-text"><span class="place-label">Adresse</span><span class="place-name">${esc(event.address)}</span></span>
+                    <span class="place-text"><span class="place-label">${t("Adresse")}</span><span class="place-name">${esc(event.address)}</span></span>
                   </div>
-                  <a class="btn place-go" href="${mapsUrl(event.address)}" target="_blank" rel="noopener">${icon("route")} Itinéraire</a>`
+                  <a class="btn place-go" href="${mapsUrl(event.address)}" target="_blank" rel="noopener">${icon("route")} ${t("Itinéraire")}</a>`
                 : ""
             }
             ${event.description ? `<p class="description">${esc(event.description)}</p>` : ""}
-            ${me.isHost ? `<button class="edit-details" id="edit">${icon("pencil")} Modifier les détails</button>` : ""}
+            ${me.isHost ? `<button class="edit-details" id="edit">${icon("pencil")} ${t("Modifier les détails")}</button>` : ""}
           </section>`
         : ""
     }
 
     <section data-live="rsvp" data-card="rsvp" class="card">
-      <h2>Vous venez&nbsp;?</h2>
-      <p class="rsvp-status">${me.rsvp ? `Votre réponse : <strong>${RSVP_LABELS[me.rsvp]}</strong>` : "Répondez en un geste, vous pourrez changer d'avis."}</p>
-      <div class="rsvp" role="group" aria-label="Votre réponse">
+      <h2>${t("Vous venez&nbsp;?")}</h2>
+      <p class="rsvp-status">${me.rsvp ? t("Votre réponse : <strong>{answer}</strong>", { answer: t(RSVP_LABELS[me.rsvp]) }) : t("Répondez en un geste, vous pourrez changer d'avis.")}</p>
+      <div class="rsvp" role="group" aria-label="${esc(t("Votre réponse"))}">
         ${Object.keys(RSVP_LABELS)
           .map(
             (key) =>
-              `<button data-rsvp="${key}" class="rsvp-${key} ${me.rsvp === key ? "selected" : ""}" aria-pressed="${me.rsvp === key}" aria-label="${RSVP_LABELS[key]}">
+              `<button data-rsvp="${key}" class="rsvp-${key} ${me.rsvp === key ? "selected" : ""}" aria-pressed="${me.rsvp === key}" aria-label="${esc(t(RSVP_LABELS[key]))}">
                 <span class="rsvp-ic">${icon(RSVP_ICON[key])}</span>
-                <span class="rsvp-label">${RSVP_SHORT[key]}</span>
+                <span class="rsvp-label">${t(RSVP_SHORT[key])}</span>
               </button>`,
           )
           .join("")}
@@ -1245,18 +1331,18 @@ function spaceHtml(eventId, data, identity) {
     </section>
 
     <section data-live="guests" data-card="guests" class="card">
-      <h2>${icon("users")} Invités <span class="count">${headcount(guests)}</span></h2>
-      ${guestList("going", "Viennent")}
-      ${guestList("maybe", "Peut-être")}
-      ${guestList("not_going", "Ne viennent pas")}
-      ${guestList("none", "Pas encore répondu")}
+      <h2>${icon("users")} ${t("Invités")} <span class="count">${headcount(guests)}</span></h2>
+      ${guestList("going", t("Viennent"))}
+      ${guestList("maybe", t("Peut-être"))}
+      ${guestList("not_going", t("Ne viennent pas"))}
+      ${guestList("none", t("Pas encore répondu"))}
       ${
         me.isHost && data.plusOnes?.enabled
-          ? `<label class="plus-setting small">${icon("userPlus")}<span>Accompagnants par invité</span>
-               <select id="plus-max">${plusChoices.map(([v, l]) => `<option value="${v}" ${v === plusMax ? "selected" : ""}>${l}</option>`).join("")}</select></label>`
+          ? `<label class="plus-setting small">${icon("userPlus")}<span>${t("Accompagnants par invité")}</span>
+               <select id="plus-max">${plusChoices.map(([v, l]) => `<option value="${v}" ${v === plusMax ? "selected" : ""}>${l.startsWith("+") ? l : t(l)}</option>`).join("")}</select></label>`
           : ""
       }
-      ${me.isHost && guests.length > 1 ? `<p class="muted small">${icon("crown")} Touchez un invité pour en faire un co-hôte, ou pour retirer un doublon.</p>` : ""}
+      ${me.isHost && guests.length > 1 ? `<p class="muted small">${icon("crown")} ${t("Touchez un invité pour en faire un co-hôte, ou pour retirer un doublon.")}</p>` : ""}
     </section>
 
     ${live("music", musicSection(event, me, data.spotify))}
@@ -1264,21 +1350,21 @@ function spaceHtml(eventId, data, identity) {
     ${live("photos", photosSection(eventId, event, me, data.photos))}
 
     <section data-card="comments" class="card">
-      <h2>${icon("message")} Commentaires</h2>
+      <h2>${icon("message")} ${t("Commentaires")}</h2>
       <div id="pinned"></div>
       <ul class="comments" id="comments"></ul>
-      <p class="muted small comments-hint">${matchMedia("(pointer: coarse)").matches ? "Appui long sur un message pour réagir · glissez-le vers la droite pour répondre" : "Survolez un message et cliquez sur ⋯ (ou clic droit) pour réagir ou répondre"}</p>
+      <p class="muted small comments-hint">${matchMedia("(pointer: coarse)").matches ? t("Appui long sur un message pour réagir · glissez-le vers la droite pour répondre") : t("Survolez un message et cliquez sur ⋯ (ou clic droit) pour réagir ou répondre")}</p>
       <form id="comment-form" class="comment-form" autocomplete="off">
         <ul class="mention-list" id="mention-list" role="listbox" hidden></ul>
         <div class="reply-bar" id="reply-bar" hidden></div>
         <div class="attachments" id="attachments" hidden></div>
-        <div class="comment-input" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Votre commentaire" data-placeholder="Écrivez un mot… (@ pour taguer quelqu'un)"></div>
+        <div class="comment-input" contenteditable="true" role="textbox" aria-multiline="true" aria-label="${esc(t("Votre commentaire"))}" data-placeholder="${esc(t("Écrivez un mot… (@ pour taguer quelqu'un)"))}"></div>
         <div class="composer-bar">
-          <button type="button" class="tool" id="emoji-open" aria-expanded="false" aria-label="Ajouter un emoji" title="Emojis">${icon("smile")}</button>
-          ${data.gifs ? `<button type="button" class="tool gif-tool" id="gif-open" aria-expanded="false" aria-label="Ajouter un GIF" title="GIFs">GIF</button>` : ""}
-          <button type="button" class="tool" id="mention-open" aria-label="Taguer quelqu'un" title="Taguer quelqu'un">@</button>
-          ${data.pictures ? `<button type="button" class="tool" id="pic-open" aria-label="Ajouter une photo ou un GIF" title="Photo ou GIF du téléphone">${icon("camera")}</button><input type="file" id="pic-file" accept="image/*" multiple hidden>` : ""}
-          <button class="primary" type="submit">Envoyer</button>
+          <button type="button" class="tool" id="emoji-open" aria-expanded="false" aria-label="${esc(t("Ajouter un emoji"))}" title="${esc(t("Emojis"))}">${icon("smile")}</button>
+          ${data.gifs ? `<button type="button" class="tool gif-tool" id="gif-open" aria-expanded="false" aria-label="${esc(t("Ajouter un GIF"))}" title="${esc(t("GIFs"))}">GIF</button>` : ""}
+          <button type="button" class="tool" id="mention-open" aria-label="${esc(t("Taguer quelqu'un"))}" title="${esc(t("Taguer quelqu'un"))}">@</button>
+          ${data.pictures ? `<button type="button" class="tool" id="pic-open" aria-label="${esc(t("Ajouter une photo ou un GIF"))}" title="${esc(t("Photo ou GIF du téléphone"))}">${icon("camera")}</button><input type="file" id="pic-file" accept="image/*" multiple hidden>` : ""}
+          <button class="primary" type="submit">${t("Envoyer")}</button>
         </div>
         <div class="emoji-panel" id="emoji-panel" hidden>
           ${EMOJIS.map((e) => `<button type="button" data-emoji="${e}">${e}</button>`).join("")}
@@ -1286,86 +1372,86 @@ function spaceHtml(eventId, data, identity) {
         ${
           data.gifs
             ? `<div class="gif-panel" id="gif-panel" hidden>
-                <input type="search" id="gif-q" placeholder="Chercher un GIF (danse, champagne, Paris…)" enterkeyhint="search">
+                <input type="search" id="gif-q" placeholder="${esc(t("Chercher un GIF (danse, champagne, Paris…)"))}" enterkeyhint="search">
                 <div class="gif-grid" id="gif-grid"></div>
-                <p class="muted small gif-credit">Touchez un GIF pour l'envoyer · Powered by GIPHY</p>
+                <p class="muted small gif-credit">${t("Touchez un GIF pour l'envoyer · Powered by GIPHY")}</p>
               </div>`
             : ""
         }
       </form>
     </section>
 
-    <p class="center small"><button class="link" id="rename">Changer mon prénom</button></p>
+    <p class="center small"><button class="link" id="rename">${t("Changer mon prénom")}</button></p>
 
     ${
       me.isHost
         ? `<div class="color-picker" id="color-picker" hidden>
-            <p class="small"><strong>Thèmes</strong></p>
+            <p class="small"><strong>${t("Thèmes")}</strong></p>
             <div class="swatches">
               ${Object.entries(COLORS)
                 .map(
                   ([key, c]) =>
-                    `<button class="swatch ${!style.custom && key === style.theme ? "selected" : ""}" data-color="${key}" style="--swatch:${c.accent};--swatch-bg:${c.bg}" aria-label="${esc(c.name)}" title="${esc(c.name)}"></button>`,
+                    `<button class="swatch ${!style.custom && key === style.theme ? "selected" : ""}" data-color="${key}" style="--swatch:${c.accent};--swatch-bg:${c.bg}" aria-label="${esc(t(c.name))}" title="${esc(t(c.name))}"></button>`,
                 )
                 .join("")}
             </div>
-            <p class="small"><strong>Personnaliser</strong></p>
+            <p class="small"><strong>${t("Personnaliser")}</strong></p>
             <div class="custom-colors">
               ${[
-                ["accent", "Boutons et liens"],
-                ["bg", "Fond de la page"],
-                ["card", "Cartes"],
+                ["accent", t("Boutons et liens")],
+                ["bg", t("Fond de la page")],
+                ["card", t("Cartes")],
               ]
                 .map(
                   ([key, label]) =>
                     `<label ${key === "bg" ? `class="bg-row"` : ""}><input type="color" data-key="${key}" value="${(style.custom || COLORS[style.theme])[key]}"> ${label}${
-                      key === "bg" ? `<button type="button" class="link small" id="bg-match">Assortir</button>` : ""
+                      key === "bg" ? `<button type="button" class="link small" id="bg-match">${t("Assortir")}</button>` : ""
                     }</label>`,
                 )
                 .join("")}
-              ${event.background_version ? `<p class="muted small bg-auto">${icon("image")} Fond de la page assorti à la photo</p>` : ""}
+              ${event.background_version ? `<p class="muted small bg-auto">${icon("image")} ${t("Fond de la page assorti à la photo")}</p>` : ""}
             </div>
-            <button class="primary" id="color-save">Enregistrer</button>
+            <button class="primary" id="color-save">${t("Enregistrer")}</button>
           </div>
           <div class="card-style-panel" id="card-style" hidden>
             <div class="card-style-head">
               <strong id="card-style-title"></strong>
-              <button type="button" class="link small" id="card-style-close">Fermer</button>
+              <button type="button" class="link small" id="card-style-close">${t("Fermer")}</button>
             </div>
             ${[
-              ["title", "Titre"],
-              ["text", "Texte"],
+              ["title", t("Titre")],
+              ["text", t("Texte")],
             ]
               .map(
                 ([prop, label]) => `<div class="card-style-row">
                   <span class="card-style-label">${label}</span>
-                  <select data-prop="${prop}Font" aria-label="Police : ${label.toLowerCase()}"><option value="">Police par défaut</option>${Object.entries(FONTS)
-                    .map(([key, f]) => `<option value="${key}" style="font-family:${esc(f.css)}">${esc(f.name)}</option>`)
+                  <select data-prop="${prop}Font" aria-label="${esc(t("Police : {what}", { what: label.toLowerCase() }))}"><option value="">${t("Police par défaut")}</option>${Object.entries(FONTS)
+                    .map(([key, f]) => `<option value="${key}" style="font-family:${esc(f.css)}">${esc(t(f.name))}</option>`)
                     .join("")}</select>
-                  <input type="color" data-prop="${prop}" aria-label="Couleur : ${label.toLowerCase()}">
-                  <button type="button" class="link small" data-auto="${prop}" title="Couleur par défaut">Auto</button>
+                  <input type="color" data-prop="${prop}" aria-label="${esc(t("Couleur : {what}", { what: label.toLowerCase() }))}">
+                  <button type="button" class="link small" data-auto="${prop}" title="${esc(t("Couleur par défaut"))}">${t("Auto")}</button>
                 </div>`,
               )
               .join("")}
             <div class="card-layout-row" id="card-layout">
-              <span class="card-style-label">Taille</span>
-              <div class="seg" role="group" aria-label="Largeur de la carte">
-                <button type="button" data-size="">Pleine</button>
-                <button type="button" data-size="half">Moitié</button>
+              <span class="card-style-label">${t("Taille")}</span>
+              <div class="seg" role="group" aria-label="${esc(t("Largeur de la carte"))}">
+                <button type="button" data-size="">${t("Pleine")}</button>
+                <button type="button" data-size="half">${t("Moitié")}</button>
               </div>
-              <button type="button" class="move" data-move="-1" aria-label="Monter la carte" title="Monter">↑</button>
-              <button type="button" class="move" data-move="1" aria-label="Descendre la carte" title="Descendre">↓</button>
+              <button type="button" class="move" data-move="-1" aria-label="${esc(t("Monter la carte"))}" title="${esc(t("Monter"))}">↑</button>
+              <button type="button" class="move" data-move="1" aria-label="${esc(t("Descendre la carte"))}" title="${esc(t("Descendre"))}">↓</button>
             </div>
-            <p class="small half-hint" id="half-hint" hidden>Mettez aussi la carte juste au-dessus ou en dessous en « Moitié » pour les placer côte à côte. Seule, elle reprend toute la largeur pour les invités.</p>
+            <p class="small half-hint" id="half-hint" hidden>${t("Mettez aussi la carte juste au-dessus ou en dessous en « Moitié » pour les placer côte à côte. Seule, elle reprend toute la largeur pour les invités.")}</p>
             <div class="card-style-actions">
-              <button type="button" class="link small" id="card-reset">Réinitialiser cette carte</button>
-              <button class="primary" id="card-style-save">Enregistrer</button>
+              <button type="button" class="link small" id="card-reset">${t("Réinitialiser cette carte")}</button>
+              <button class="primary" id="card-style-save">${t("Enregistrer")}</button>
             </div>
           </div>
           <div class="bg-control">
-            <button class="bg-fab" id="color-open" aria-expanded="false">${icon("palette")} Couleurs</button>
-            ${event.background_version ? `<button class="bg-fab" id="bg-remove" aria-label="Retirer l'image de fond" title="Retirer l'image de fond">${icon("x")}</button>` : ""}
-            <button class="bg-fab" id="bg-change">${icon("image")} ${event.background_version ? "Changer le fond" : "Ajouter un fond"}</button>
+            <button class="bg-fab" id="color-open" aria-expanded="false">${icon("palette")} ${t("Couleurs")}</button>
+            ${event.background_version ? `<button class="bg-fab" id="bg-remove" aria-label="${esc(t("Retirer l'image de fond"))}" title="${esc(t("Retirer l'image de fond"))}">${icon("x")}</button>` : ""}
+            <button class="bg-fab" id="bg-change">${icon("image")} ${event.background_version ? t("Changer le fond") : t("Ajouter un fond")}</button>
             <input type="file" accept="image/*" id="bg-file" hidden>
           </div>`
         : ""
@@ -1395,7 +1481,7 @@ function bindLive(key) {
       max.disabled = true;
       try {
         renderSpace(eventId, await api(`/parties/${eventId}/plus-ones-settings`, { method: "PUT", body: { max: Number(max.value) }, token }));
-        toast(Number(max.value) ? "Réglage enregistré" : "Les invités viennent seuls");
+        toast(Number(max.value) ? t("Réglage enregistré") : t("Les invités viennent seuls"));
       } catch (err) {
         toast(err.message);
         max.disabled = false;
@@ -1489,7 +1575,7 @@ function bindFrame() {
   }
 
   document.getElementById("rename").addEventListener("click", async () => {
-    const name = prompt("Votre prénom", me.name)?.trim();
+    const name = prompt(t("Votre prénom"), me.name)?.trim();
     if (!name || name === me.name) return;
     try {
       renderSpace(eventId, await api(`/parties/${eventId}/me`, { method: "PATCH", body: { name }, token }));
@@ -1506,7 +1592,7 @@ function bindFrame() {
         document.getElementById("share-url").select();
         document.execCommand("copy");
       }
-      toast("Lien copié");
+      toast(t("Lien copié"));
     });
     const native = document.getElementById("native-share");
     if (navigator.share) {
@@ -1526,18 +1612,18 @@ function guestMenu(eventId, guests, g, token) {
   dlg.className = "card guest-menu";
   dlg.innerHTML = `
     <h2>${avatar(g.name, "sm")} ${esc(g.name)}</h2>
-    <button data-act="host">${g.isHost ? "Retirer des hôtes" : `${icon("crown")} Faire co-hôte`}</button>
-    <h3>Doublon ?</h3>
-    <p class="muted small">Si ${esc(g.name)} est la même personne qu'un autre invité, fusionnez : ses commentaires, réactions, chansons, photos et sa réponse passent sur l'autre, et son lien continue de marcher.</p>
+    <button data-act="host">${g.isHost ? t("Retirer des hôtes") : `${icon("crown")} ${t("Faire co-hôte")}`}</button>
+    <h3>${t("Doublon ?")}</h3>
+    <p class="muted small">${t("Si {name} est la même personne qu'un autre invité, fusionnez : ses commentaires, réactions, chansons, photos et sa réponse passent sur l'autre, et son lien continue de marcher.", { name: esc(g.name) })}</p>
     <div class="merge-row">
-      <select id="merge-into" aria-label="Fusionner avec">
-        <option value="">Fusionner avec…</option>
-        ${others.map((o) => `<option value="${esc(o.id)}" ${o.name.trim().toLowerCase() === g.name.trim().toLowerCase() ? "selected" : ""}>${esc(o.name)}${o.isHost ? " (hôte)" : ""}</option>`).join("")}
+      <select id="merge-into" aria-label="${esc(t("Fusionner avec"))}">
+        <option value="">${t("Fusionner avec…")}</option>
+        ${others.map((o) => `<option value="${esc(o.id)}" ${o.name.trim().toLowerCase() === g.name.trim().toLowerCase() ? "selected" : ""}>${esc(o.name)}${o.isHost ? t(" (hôte)") : ""}</option>`).join("")}
       </select>
-      <button class="primary" data-act="merge">Fusionner</button>
+      <button class="primary" data-act="merge">${t("Fusionner")}</button>
     </div>
-    <button class="link remove-guest" data-act="remove">${icon("trash")} Retirer ${esc(g.name)} de l'événement</button>
-    <button class="link" data-act="close">Annuler</button>`;
+    <button class="link remove-guest" data-act="remove">${icon("trash")} ${t("Retirer {name} de l'événement", { name: esc(g.name) })}</button>
+    <button class="link" data-act="close">${t("Annuler")}</button>`;
   document.body.append(dlg);
   dlg.addEventListener("close", () => dlg.remove());
   dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
@@ -1554,26 +1640,26 @@ function guestMenu(eventId, guests, g, token) {
   dlg.querySelector('[data-act="close"]').addEventListener("click", () => dlg.close());
   dlg.querySelector('[data-act="host"]').addEventListener("click", (e) => {
     const makeHost = !g.isHost;
-    if (!confirm(makeHost ? `Faire de ${g.name} un co-hôte ? Il pourra modifier l'événement, les couleurs et la playlist.` : `Retirer ${g.name} des hôtes ?`)) return;
+    if (!confirm(makeHost ? t("Faire de {name} un co-hôte ? Il pourra modifier l'événement, les couleurs et la playlist.", { name: g.name }) : t("Retirer {name} des hôtes ?", { name: g.name }))) return;
     run(e.currentTarget, async () => {
       renderSpace(eventId, await api(`${path}/host`, { method: "PUT", body: { isHost: makeHost }, token }));
-      return makeHost ? `${g.name} est co-hôte` : `${g.name} n'est plus hôte`;
+      return makeHost ? t("{name} est co-hôte", { name: g.name }) : t("{name} n'est plus hôte", { name: g.name });
     });
   });
   dlg.querySelector('[data-act="merge"]').addEventListener("click", (e) => {
     const into = others.find((o) => o.id === dlg.querySelector("#merge-into").value);
-    if (!into) return toast("Choisissez avec qui fusionner");
-    if (!confirm(`Fusionner ${g.name} dans ${into.name} ? ${g.name} disparaît de la liste.`)) return;
+    if (!into) return toast(t("Choisissez avec qui fusionner"));
+    if (!confirm(t("Fusionner {name} dans {into} ? {name} disparaît de la liste.", { name: g.name, into: into.name }))) return;
     run(e.currentTarget, async () => {
       renderSpace(eventId, await api(`${path}?into=${encodeURIComponent(into.id)}`, { method: "DELETE", token }));
-      return `${g.name} fusionné avec ${into.name}`;
+      return t("{name} fusionné avec {into}", { name: g.name, into: into.name });
     });
   });
   dlg.querySelector('[data-act="remove"]').addEventListener("click", (e) => {
-    if (!confirm(`Retirer ${g.name} ? Ses commentaires, réactions, chansons et photos ajoutées seront supprimés. S'il rouvre le lien, il devra rejoindre à nouveau.`)) return;
+    if (!confirm(t("Retirer {name} ? Ses commentaires, réactions, chansons et photos ajoutées seront supprimés. S'il rouvre le lien, il devra rejoindre à nouveau.", { name: g.name }))) return;
     run(e.currentTarget, async () => {
       renderSpace(eventId, await api(path, { method: "DELETE", token }));
-      return `${g.name} a été retiré`;
+      return t("{name} a été retiré", { name: g.name });
     });
   });
   dlg.showModal();
@@ -1584,46 +1670,46 @@ function musicSection(event, me, spotify = {}) {
   const hostControls = !host
     ? ""
     : spotify.connected
-      ? `<p class="muted small">Connecté à Spotify (${esc(spotify.accountName)}) · <button class="link small" id="spotify-disconnect">Déconnecter</button></p>`
+      ? `<p class="muted small">${t("Connecté à Spotify ({account})", { account: esc(spotify.accountName) })} · <button class="link small" id="spotify-disconnect">${t("Déconnecter")}</button></p>`
       : spotify.enabled
-        ? `<div class="connect-box"><p class="small">Connectez votre compte Spotify pour que les invités ajoutent des chansons directement ici, même sans Spotify.</p>
-             <button class="spotify-btn" id="spotify-connect">Connecter Spotify</button></div>`
-        : `<p class="muted small">${icon("info")} Ajout de chansons depuis l'appli : les clés Spotify ne sont pas encore configurées sur le serveur (visible par l'hôte seulement).</p>`;
+        ? `<div class="connect-box"><p class="small">${t("Connectez votre compte Spotify pour que les invités ajoutent des chansons directement ici, même sans Spotify.")}</p>
+             <button class="spotify-btn" id="spotify-connect">${t("Connecter Spotify")}</button></div>`
+        : `<p class="muted small">${icon("info")} ${t("Ajout de chansons depuis l'appli : les clés Spotify ne sont pas encore configurées sur le serveur (visible par l'hôte seulement).")}</p>`;
 
   if (!event.playlist_url && !spotify.connected) {
     if (!host) return "";
-    return `<section data-card="music" class="card stack"><h2>${icon("music")} Playlist</h2>
+    return `<section data-card="music" class="card stack"><h2>${icon("music")} ${t("Playlist")}</h2>
         ${
           spotify.enabled
-            ? hostControls + `<p class="muted small center">ou <button class="link small" id="add-playlist">collez le lien d'une playlist</button></p>`
-            : `<p class="muted small">Ajoutez une playlist Spotify pour que les invités puissent l'écouter et y ajouter leurs chansons.</p>
-               <button id="add-playlist">Ajouter une playlist</button>${hostControls}`
+            ? hostControls + `<p class="muted small center">${t("ou")} <button class="link small" id="add-playlist">${t("collez le lien d'une playlist")}</button></p>`
+            : `<p class="muted small">${t("Ajoutez une playlist Spotify pour que les invités puissent l'écouter et y ajouter leurs chansons.")}</p>
+               <button id="add-playlist">${t("Ajouter une playlist")}</button>${hostControls}`
         }</section>`;
   }
 
   const embed = spotifyEmbed(event.playlist_url);
   const songs = spotify.songs || [];
   return `<section data-card="music" class="card music">
-      <h2>${icon("music")} Playlist</h2>
+      <h2>${icon("music")} ${t("Playlist")}</h2>
       ${event.playlist_note ? `<p class="playlist-note">${esc(event.playlist_note)}</p>` : ""}
       ${
         spotify.connected
           ? `<form id="song-search" class="song-search" role="search" autocomplete="off">
-               <input name="q" type="search" maxlength="100" placeholder="Ajouter une chanson : titre ou artiste" enterkeyhint="search">
+               <input name="q" type="search" maxlength="100" placeholder="${esc(t("Ajouter une chanson : titre ou artiste"))}" enterkeyhint="search">
              </form>
              <ul class="tracks" id="song-results"></ul>`
           : ""
       }
       ${
         embed
-          ? `<iframe class="spotify" id="spotify-embed" src="${esc(embed)}" height="352" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" title="Playlist Spotify"></iframe>`
+          ? `<iframe class="spotify" id="spotify-embed" src="${esc(embed)}" height="352" loading="lazy" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" title="${esc(t("Playlist Spotify"))}"></iframe>`
           : ""
       }
       ${event.playlist_url ? `<a class="btn spotify-btn" href="${esc(event.playlist_url)}" target="_blank" rel="noopener">${musicLabel(event.playlist_url)}</a>` : ""}
       <div data-live="songs">${
         songs.length
-          ? `<h3>Ajoutées par les invités <span class="count">${songs.length}</span></h3>
-             <ul class="tracks">${songs.map((t) => trackItem(t, `par ${esc(t.addedBy)}`)).join("")}</ul>`
+          ? `<h3>${t("Ajoutées par les invités")} <span class="count">${songs.length}</span></h3>
+             <ul class="tracks">${songs.map((song) => trackItem(song, t("par {name}", { name: esc(song.addedBy) }))).join("")}</ul>`
           : ""
       }</div>
       ${hostControls}
@@ -1638,6 +1724,7 @@ function trackItem(t, right) {
     </li>`;
 }
 
+// French text, shown through t().
 const SPOTIFY_RESULTS = {
   connected: "Spotify est connecté. Les invités peuvent ajouter des chansons.",
   cancelled: "Connexion Spotify annulée.",
@@ -1653,7 +1740,7 @@ function spotifyRedirectNotice() {
   const result = params.get("spotify");
   if (!result) return;
   history.replaceState(null, "", location.pathname);
-  setTimeout(() => toast(SPOTIFY_RESULTS[result] || SPOTIFY_RESULTS.error, 6000), 300);
+  setTimeout(() => toast(t(SPOTIFY_RESULTS[result] || SPOTIFY_RESULTS.error), 6000), 300);
 }
 
 function setupMusic(eventId, data, token) {
@@ -1667,7 +1754,7 @@ function setupMusic(eventId, data, token) {
     }),
   );
   document.getElementById("spotify-disconnect")?.addEventListener("click", async () => {
-    if (!confirm("Déconnecter Spotify ? Les invités ne pourront plus ajouter de chansons depuis l'appli.")) return;
+    if (!confirm(t("Déconnecter Spotify ? Les invités ne pourront plus ajouter de chansons depuis l'appli."))) return;
     try {
       renderSpace(eventId, await api(`/parties/${eventId}/spotify`, { method: "DELETE", token }));
     } catch (err) {
@@ -1696,16 +1783,16 @@ function setupMusic(eventId, data, token) {
       if (mine !== seq) return; // a newer search is on its way
       results.innerHTML = tracks.length
         ? tracks
-            .map((t) =>
+            .map((track) =>
               trackItem(
-                t,
-                isAdded(t.trackId)
-                  ? `<span class="muted small">Déjà ajoutée</span>`
-                  : `<button class="add-song" data-track="${esc(t.trackId)}">Ajouter</button>`,
+                track,
+                isAdded(track.trackId)
+                  ? `<span class="muted small">${t("Déjà ajoutée")}</span>`
+                  : `<button class="add-song" data-track="${esc(track.trackId)}">${t("Ajouter")}</button>`,
               ),
             )
             .join("")
-        : `<li class="empty muted small">Aucun résultat</li>`;
+        : `<li class="empty muted small">${t("Aucun résultat")}</li>`;
     } catch (err) {
       if (mine === seq) toast(err.message);
     }
@@ -1725,7 +1812,7 @@ function setupMusic(eventId, data, token) {
     if (!btn) return;
     withBusy(btn, async () => {
       await api(`/parties/${eventId}/spotify/songs`, { method: "POST", body: { trackId: btn.dataset.track }, token });
-      toast("Ajoutée à la playlist");
+      toast(t("Ajoutée à la playlist"));
       // Re-fetch so the song list (and the embedded player) show the new song.
       renderSpace(eventId, await api(`/parties/${eventId}`, { token }));
     });
@@ -1742,39 +1829,39 @@ const photoUrl = (eventId, id, extra = "") => `/api/parties/${eventId}/photos/${
 function photosSection(eventId, event, me, album) {
   if (!album?.enabled) {
     return me.isHost
-      ? `<section data-card="photos" class="card"><h2>${icon("camera")} Photos</h2>
-           <p class="muted small">${icon("info")} L'album photo n'est pas encore activé sur le serveur (visible par l'hôte seulement).</p></section>`
+      ? `<section data-card="photos" class="card"><h2>${icon("camera")} ${t("Photos")}</h2>
+           <p class="muted small">${icon("info")} ${t("L'album photo n'est pas encore activé sur le serveur (visible par l'hôte seulement).")}</p></section>`
       : "";
   }
   const photos = album.photos || [];
   const day = formatWhen(event.date).replace(/ \d{4}$/, "");
   return `<section data-card="photos" class="card photos">
-      <h2>${icon("camera")} Photos ${photos.length ? `<span class="count">${photos.length}</span>` : ""}</h2>
+      <h2>${icon("camera")} ${t("Photos")} ${photos.length ? `<span class="count">${photos.length}</span>` : ""}</h2>
       ${
         album.canUpload
           ? `<div class="photo-add">
-               <button class="primary" id="photo-add">${icon("camera")} Ajouter des photos</button>
+               <button class="primary" id="photo-add">${icon("camera")} ${t("Ajouter des photos")}</button>
                <input type="file" accept="image/*" multiple id="photo-file" hidden>
                <span class="muted small" id="photo-progress" aria-live="polite"></span>
              </div>`
-          : `<p class="muted small">${icon("lock")} L'album ouvre le jour de la fête (${esc(day)}). Revenez avec vos plus belles photos !</p>`
+          : `<p class="muted small">${icon("lock")} ${t("L'album ouvre le jour de la fête ({day}). Revenez avec vos plus belles photos !", { day: esc(day) })}</p>`
       }
       ${
         photos.length
           ? `<div class="photo-grid">${photos
               .map(
                 (p) =>
-                  `<button class="photo-thumb" data-photo="${esc(p.id)}" aria-label="Photo de ${esc(p.name)}"><img src="${esc(photoUrl(eventId, p.id, "?thumb=1"))}" alt="" loading="lazy"></button>`,
+                  `<button class="photo-thumb" data-photo="${esc(p.id)}" aria-label="${esc(t("Photo de {name}", { name: p.name }))}"><img src="${esc(photoUrl(eventId, p.id, "?thumb=1"))}" alt="" loading="lazy"></button>`,
               )
               .join("")}</div>`
           : album.canUpload
-            ? `<p class="muted small">Pas encore de photos. Soyez le premier ou la première ! Elles restent ici, à part des commentaires.</p>`
+            ? `<p class="muted small">${t("Pas encore de photos. Soyez le premier ou la première ! Elles restent ici, à part des commentaires.")}</p>`
             : ""
       }
       ${
         me.isHost
           ? `<label class="photo-setting small"><input type="checkbox" id="photo-party-day" ${album.partyDayOnly ? "checked" : ""}>
-               Ouvrir l'album aux invités seulement le jour de la fête</label>`
+               ${t("Ouvrir l'album aux invités seulement le jour de la fête")}</label>`
           : ""
       }
     </section>`;
@@ -1817,13 +1904,13 @@ async function uploadPhoto(eventId, token, file) {
   form.append("height", String(shrunk.height));
   let res;
   try {
-    res = await fetch(`/api/parties/${eventId}/photos`, { method: "POST", headers: { Authorization: `Bearer ${token}` }, body: form });
+    res = await fetch(`/api/parties/${eventId}/photos`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "X-Lang": LANG }, body: form });
   } catch {
-    throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion.");
+    throw new Error(t("Impossible de joindre le serveur. Vérifiez votre connexion."));
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `Erreur (${res.status})`);
+    const err = new Error(data.error || t("Erreur ({status})", { status: res.status }));
     err.status = res.status;
     throw err;
   }
@@ -1842,7 +1929,7 @@ function setupPhotos(eventId, token) {
     box.disabled = true;
     try {
       const next = await api(`/parties/${eventId}/photos-settings`, { method: "PUT", body: { partyDayOnly: box.checked }, token });
-      toast(box.checked ? "L'album ouvrira le jour de la fête" : "L'album est ouvert à tous");
+      toast(box.checked ? t("L'album ouvrira le jour de la fête") : t("L'album est ouvert à tous"));
       box.disabled = false;
       patchSpace(next);
     } catch (err) {
@@ -1865,7 +1952,7 @@ function setupPhotos(eventId, token) {
     let sent = 0;
     const failed = [];
     for (const [i, file] of files.entries()) {
-      progress.textContent = `Envoi ${i + 1}/${files.length}…`;
+      progress.textContent = t("Envoi {i}/{total}…", { i: i + 1, total: files.length });
       try {
         await uploadPhoto(eventId, token, file);
         sent++;
@@ -1875,13 +1962,13 @@ function setupPhotos(eventId, token) {
           failed.push(err.message);
           break;
         }
-        failed.push(err.message === "trop lourde" || err instanceof DOMException || !err.status ? `${file.name} : format non pris en charge` : err.message);
+        failed.push(err.message === "trop lourde" || err instanceof DOMException || !err.status ? t("{file} : format non pris en charge", { file: file.name }) : err.message);
       }
     }
     progress.textContent = "";
     add.disabled = false;
-    if (sent) toast(`${sent} photo${sent > 1 ? "s" : ""} ajoutée${sent > 1 ? "s" : ""}`);
-    if (failed.length) toast(failed[0] + (failed.length > 1 ? ` (+${failed.length - 1} autre${failed.length > 2 ? "s" : ""})` : ""), 5000);
+    if (sent) toast(tn(sent, "{n} photo ajoutée", "{n} photos ajoutées"));
+    if (failed.length) toast(failed[0] + (failed.length > 1 ? tn(failed.length - 1, " (+{n} autre)", " (+{n} autres)") : ""), 5000);
     if (!sent) return;
     try {
       patchSpace(await api(`/parties/${eventId}`, { token }));
@@ -1900,16 +1987,16 @@ function openPhotoViewer(eventId, token, photoId) {
     <div class="pv-top">
       <span class="pv-who" id="pv-who"></span>
       <span class="pv-count muted" id="pv-count"></span>
-      <button class="pv-btn" data-act="close" aria-label="Fermer">${icon("x")}</button>
+      <button class="pv-btn" data-act="close" aria-label="${esc(t("Fermer"))}">${icon("x")}</button>
     </div>
     <div class="pv-stage">
-      <button class="pv-btn pv-nav" data-act="prev" aria-label="Photo précédente">‹</button>
+      <button class="pv-btn pv-nav" data-act="prev" aria-label="${esc(t("Photo précédente"))}">‹</button>
       <img id="pv-img" alt="">
-      <button class="pv-btn pv-nav" data-act="next" aria-label="Photo suivante">›</button>
+      <button class="pv-btn pv-nav" data-act="next" aria-label="${esc(t("Photo suivante"))}">›</button>
     </div>
     <div class="pv-bottom">
-      <a class="pv-btn" id="pv-download" download>${icon("download")} Enregistrer</a>
-      <button class="pv-btn" data-act="delete" id="pv-delete">${icon("trash")} Supprimer</button>
+      <a class="pv-btn" id="pv-download" download>${icon("download")} ${t("Enregistrer")}</a>
+      <button class="pv-btn" data-act="delete" id="pv-delete">${icon("trash")} ${t("Supprimer")}</button>
     </div>`;
   document.body.append(dlg);
   const img = dlg.querySelector("#pv-img");
@@ -1939,10 +2026,10 @@ function openPhotoViewer(eventId, token, photoId) {
     if (act === "next") go(1);
     if (act === "delete") {
       const p = photos[index];
-      if (!confirm(p.guestId === space.data.me.id ? "Supprimer votre photo ?" : `Supprimer la photo de ${p.name} ?`)) return;
+      if (!confirm(p.guestId === space.data.me.id ? t("Supprimer votre photo ?") : t("Supprimer la photo de {name} ?", { name: p.name }))) return;
       withBusy(e.target.closest("button"), async () => {
         await api(`/parties/${eventId}/photos/${encodeURIComponent(p.id)}`, { method: "DELETE", token });
-        toast("Photo supprimée");
+        toast(t("Photo supprimée"));
         photos = photos.filter((x) => x.id !== p.id);
         try {
           patchSpace(await api(`/parties/${eventId}`, { token }));
@@ -2278,13 +2365,13 @@ function parseComment(body) {
   return { text: lines.join("\n").trim(), gifs, pics, replyTo };
 }
 
-const mediaLabel = ({ gifs, pics }) => (pics.length ? "Photo" : gifs.length ? "GIF" : "");
+const mediaLabel = ({ gifs, pics }) => (pics.length ? t("Photo") : gifs.length ? "GIF" : "");
 
 // One-line preview of a comment for quotes.
 function quoteText(body) {
   const parsed = parseComment(body);
-  const t = parsed.text.replace(/\s+/g, " ");
-  return (t.length > 80 ? t.slice(0, 77) + "…" : t) || mediaLabel(parsed);
+  const text = parsed.text.replace(/\s+/g, " ");
+  return (text.length > 80 ? text.slice(0, 77) + "…" : text) || mediaLabel(parsed);
 }
 
 function mentionsMe(text, myName) {
@@ -2311,7 +2398,7 @@ async function uploadCommentPicture(eventId, token, file) {
     try {
       bitmap = await createImageBitmap(file);
     } catch {
-      throw new Error("Impossible de lire cette image");
+      throw new Error(t("Impossible de lire cette image"));
     }
     try {
       ({ blob, width, height } = await encodeJpeg(bitmap, 1600, 1_900_000));
@@ -2323,14 +2410,14 @@ async function uploadCommentPicture(eventId, token, file) {
   try {
     res = await fetch(`/api/parties/${eventId}/comment-images`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${token}`, "Content-Type": blob.type || "image/jpeg" },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": blob.type || "image/jpeg", "X-Lang": LANG },
       body: blob,
     });
   } catch {
-    throw new Error("Impossible de joindre le serveur. Vérifiez votre connexion.");
+    throw new Error(t("Impossible de joindre le serveur. Vérifiez votre connexion."));
   }
   const out = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(out.error || `Erreur (${res.status})`);
+  if (!res.ok) throw new Error(out.error || t("Erreur ({status})", { status: res.status }));
   return `[img:${out.id}:${width}x${height}]`;
 }
 
@@ -2358,8 +2445,8 @@ function setupComments(eventId, me, initial, token, guests) {
 
   const snippet = (body) => {
     const parsed = parseComment(body);
-    const t = parsed.text.length > 60 ? parsed.text.slice(0, 57) + "…" : parsed.text;
-    return t || mediaLabel(parsed);
+    const text = parsed.text.length > 60 ? parsed.text.slice(0, 57) + "…" : parsed.text;
+    return text || mediaLabel(parsed);
   };
 
   function updateNotifications(comments) {
@@ -2393,22 +2480,22 @@ function setupComments(eventId, me, initial, token, guests) {
   }
 
   const notifVerb = (n) =>
-    n.kind === "like" ? `a réagi ${n.emoji} à votre commentaire` : n.kind === "reply" ? "a répondu à votre commentaire" : "vous a tagué·e";
+    n.kind === "like" ? t("a réagi {emoji} à votre commentaire", { emoji: n.emoji }) : n.kind === "reply" ? t("a répondu à votre commentaire") : t("vous a tagué·e");
   const notifText = (n) => `${n.from} ${notifVerb(n)}`;
 
   function drawPanel(seen) {
-    panel.innerHTML = `<h2>Notifications</h2>${
+    panel.innerHTML = `<h2>${t("Notifications")}</h2>${
       notifs.length
         ? `<ul class="notifs">${notifs
             .map(
               (n) => `<li class="${n.at > seen ? "unread" : ""}"><button data-goto="${esc(n.id)}">
                 ${avatar(n.from, "sm")}
-                <span class="notif-text"><span><strong>${esc(n.from)}</strong> ${esc(notifVerb(n))}${n.text ? ` : « ${esc(n.text)} »` : ""}</span>
+                <span class="notif-text"><span><strong>${esc(n.from)}</strong> ${esc(notifVerb(n))}${n.text ? t(" : « {text} »", { text: esc(n.text) }) : ""}</span>
                 <span class="muted small">${esc(formatAgo(n.at))}</span></span>
               </button></li>`,
             )
             .join("")}</ul>`
-        : `<p class="muted small">Rien pour l'instant. Quand quelqu'un aime votre commentaire ou vous tague avec @${esc(me.name)}, ça s'affichera ici.</p>`
+        : `<p class="muted small">${t("Rien pour l'instant. Quand quelqu'un aime votre commentaire ou vous tague avec @{name}, ça s'affichera ici.", { name: esc(me.name) })}</p>`
     }`;
   }
 
@@ -2453,7 +2540,7 @@ function setupComments(eventId, me, initial, token, guests) {
     const pinned = comments.find((c) => c.pinned);
     pinnedBox.innerHTML = pinned
       ? `<button class="pinned" data-goto-comment="${esc(pinned.id)}">
-           <span class="pinned-label">${icon("pinned")} Épinglé · ${esc(pinned.name)}</span>
+           <span class="pinned-label">${icon("pinned")} ${t("Épinglé")} · ${esc(pinned.name)}</span>
            <span class="pinned-text">${esc(quoteText(pinned.body))}</span>
          </button>`
       : "";
@@ -2464,8 +2551,8 @@ function setupComments(eventId, me, initial, token, guests) {
             const parent = replyTo ? byId.get(replyTo) : null;
             const quote = replyTo
               ? parent
-                ? `<button class="quote" data-goto-comment="${esc(parent.id)}"><strong>${esc(parent.guestId === me.id ? "Vous" : parent.name)}</strong><span>${esc(quoteText(parent.body))}</span></button>`
-                : `<div class="quote gone"><span>Message supprimé</span></div>`
+                ? `<button class="quote" data-goto-comment="${esc(parent.id)}"><strong>${esc(parent.guestId === me.id ? t("Vous") : parent.name)}</strong><span>${esc(quoteText(parent.body))}</span></button>`
+                : `<div class="quote gone"><span>${t("Message supprimé")}</span></div>`
               : "";
             const mine = c.guestId === me.id;
             const tagged = !mine && mentionsMe(text, me.name);
@@ -2474,7 +2561,7 @@ function setupComments(eventId, me, initial, token, guests) {
             const likes = c.likes || [];
             const myEmoji = likes.find((l) => l.guestId === me.id)?.emoji || "";
             const groups = new Map();
-            for (const l of likes) groups.set(l.emoji || "❤️", [...(groups.get(l.emoji || "❤️") || []), l.guestId === me.id ? "Vous" : l.name]);
+            for (const l of likes) groups.set(l.emoji || "❤️", [...(groups.get(l.emoji || "❤️") || []), l.guestId === me.id ? t("Vous") : l.name]);
             const onlyMedia = !text && !quote && (gifs.length || pics.length);
             return `<li id="c-${esc(c.id)}" class="comment ${mine ? "mine" : "theirs"} ${cont ? "cont" : ""} ${tagged ? "tagged" : ""} ${c.pinned ? "is-pinned" : ""}">
               <span class="swipe-reply" aria-hidden="true">${icon("reply")}</span>
@@ -2490,12 +2577,12 @@ function setupComments(eventId, me, initial, token, guests) {
                       ? `<div class="comment-pics ${pics.length > 1 ? "multi" : ""}">${pics
                           .map((p) => {
                             const src = `/api/parties/${esc(eventId)}/comment-images/${esc(p.id)}`;
-                            return `<a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="Photo" loading="lazy" width="${p.width}" height="${p.height}"></a>`;
+                            return `<a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="${esc(t("Photo"))}" loading="lazy" width="${p.width}" height="${p.height}"></a>`;
                           })
                           .join("")}</div>`
                       : ""
                   }
-                  <span class="stamp">${c.pinned ? `<span title="Épinglé">${icon("pinned")}</span>` : ""}${c.editedAt ? `<span class="edited">modifié</span>` : ""}<span data-at="${esc(c.createdAt)}">${esc(formatAgo(c.createdAt))}</span></span>
+                  <span class="stamp">${c.pinned ? `<span title="${esc(t("Épinglé"))}">${icon("pinned")}</span>` : ""}${c.editedAt ? `<span class="edited">${t("modifié")}</span>` : ""}<span data-at="${esc(c.createdAt)}">${esc(formatAgo(c.createdAt))}</span></span>
                 </div>
                 ${
                   groups.size
@@ -2508,11 +2595,11 @@ function setupComments(eventId, me, initial, token, guests) {
                     : ""
                 }
               </div>
-              <button class="more-btn" data-menu="${esc(c.id)}" aria-label="Options du message" title="Options">⋯</button>
+              <button class="more-btn" data-menu="${esc(c.id)}" aria-label="${esc(t("Options du message"))}" title="${esc(t("Options"))}">⋯</button>
             </li>`;
           })
           .join("")
-      : `<li class="empty muted small">Pas encore de commentaires. Lancez-vous !</li>`;
+      : `<li class="empty muted small">${t("Pas encore de commentaires. Lancez-vous !")}</li>`;
     if (nearBottom || !list.dataset.ready) list.scrollTop = list.scrollHeight;
     list.dataset.ready = "1";
   };
@@ -2554,8 +2641,8 @@ function setupComments(eventId, me, initial, token, guests) {
     replyTo = comment ? comment.id : null;
     replyBar.hidden = !comment;
     replyBar.innerHTML = comment
-      ? `<span class="reply-label"><span>${icon("reply")} Réponse à <strong>${esc(comment.name)}</strong></span><span class="muted">${esc(quoteText(comment.body))}</span></span>
-         <button type="button" class="link small" id="reply-cancel" aria-label="Annuler la réponse">${icon("x")}</button>`
+      ? `<span class="reply-label"><span>${icon("reply")} ${t("Réponse à <strong>{name}</strong>", { name: esc(comment.name) })}</span><span class="muted">${esc(quoteText(comment.body))}</span></span>
+         <button type="button" class="link small" id="reply-cancel" aria-label="${esc(t("Annuler la réponse"))}">${icon("x")}</button>`
       : "";
   };
   // Editing loads the comment's text into the box; its GIFs, pictures and the
@@ -2567,8 +2654,8 @@ function setupComments(eventId, me, initial, token, guests) {
       replyTo = null;
       replyBar.hidden = false;
       replyBar.classList.add("editing");
-      replyBar.innerHTML = `<span class="reply-label"><span>${icon("pencil")} Modification de votre commentaire</span><span class="muted">${esc(quoteText(comment.body))}</span></span>
-         <button type="button" class="link small" id="reply-cancel" aria-label="Annuler la modification">${icon("x")}</button>`;
+      replyBar.innerHTML = `<span class="reply-label"><span>${icon("pencil")} ${t("Modification de votre commentaire")}</span><span class="muted">${esc(quoteText(comment.body))}</span></span>
+         <button type="button" class="link small" id="reply-cancel" aria-label="${esc(t("Annuler la modification"))}">${icon("x")}</button>`;
       textarea.value = parseComment(comment.body).text;
     } else {
       replyBar.classList.remove("editing");
@@ -2578,7 +2665,7 @@ function setupComments(eventId, me, initial, token, guests) {
       }
       if (wasEditing) textarea.value = "";
     }
-    sendBtn.textContent = comment ? "Enregistrer" : "Envoyer";
+    sendBtn.textContent = comment ? t("Enregistrer") : t("Envoyer");
   }
   replyBar.addEventListener("click", (ev) => {
     if (!ev.target.closest("#reply-cancel")) return;
@@ -2652,19 +2739,19 @@ function setupComments(eventId, me, initial, token, guests) {
     sheet.innerHTML = `
       <div class="sheet-reactions">
         ${QUICK_REACTIONS.map((e) => `<button type="button" data-emoji="${e}" class="${e === myEmoji ? "on" : ""}">${e}</button>`).join("")}
-        <button type="button" class="more" data-act="more-emojis" aria-label="Plus d'emojis">＋</button>
+        <button type="button" class="more" data-act="more-emojis" aria-label="${esc(t("Plus d'emojis"))}">＋</button>
       </div>
       <div class="sheet-more" hidden>${EMOJIS.filter((e) => !QUICK_REACTIONS.includes(e)).map((e) => `<button type="button" data-emoji="${e}" class="${e === myEmoji ? "on" : ""}">${e}</button>`).join("")}</div>
-      <div class="sheet-preview"><strong>${esc(mine ? "Vous" : c.name)}</strong><span>${esc(quoteText(c.body))}</span></div>
-      ${likes.length ? `<p class="sheet-likers">${likes.map((l) => `${esc(l.emoji || "❤️")} ${esc(l.guestId === me.id ? "Vous" : l.name)}`).join(" · ")}</p>` : ""}
+      <div class="sheet-preview"><strong>${esc(mine ? t("Vous") : c.name)}</strong><span>${esc(quoteText(c.body))}</span></div>
+      ${likes.length ? `<p class="sheet-likers">${likes.map((l) => `${esc(l.emoji || "❤️")} ${esc(l.guestId === me.id ? t("Vous") : l.name)}`).join(" · ")}</p>` : ""}
       <div class="sheet-actions">
-        ${action("reply", icon("reply"), "Répondre")}
-        ${mine && text ? action("edit", icon("pencil"), "Modifier") : ""}
-        ${me.isHost ? action("pin", icon("pinned"), c.pinned ? "Désépingler" : "Épingler en haut") : ""}
-        ${text && navigator.clipboard ? action("copy", icon("copy"), "Copier le texte") : ""}
-        ${mine || me.isHost ? action("delete", icon("trash"), "Supprimer", "danger") : ""}
+        ${action("reply", icon("reply"), t("Répondre"))}
+        ${mine && text ? action("edit", icon("pencil"), t("Modifier")) : ""}
+        ${me.isHost ? action("pin", icon("pinned"), c.pinned ? t("Désépingler") : t("Épingler en haut")) : ""}
+        ${text && navigator.clipboard ? action("copy", icon("copy"), t("Copier le texte")) : ""}
+        ${mine || me.isHost ? action("delete", icon("trash"), t("Supprimer"), "danger") : ""}
       </div>
-      <button type="button" class="sheet-cancel" data-act="close">Annuler</button>`;
+      <button type="button" class="sheet-cancel" data-act="close">${t("Annuler")}</button>`;
     sheet.dataset.comment = commentId;
     sheet.showModal();
     navigator.vibrate?.(10);
@@ -2691,21 +2778,21 @@ function setupComments(eventId, me, initial, token, guests) {
     if (act === "edit") return startEdit(id);
     if (act === "copy") {
       await navigator.clipboard.writeText(parseComment(c.body).text).catch(() => {});
-      return toast("Texte copié");
+      return toast(t("Texte copié"));
     }
     if (act === "pin") {
       return withBusy(btn, async () => {
         const pinned = !c.pinned;
         draw((await api(`/parties/${eventId}/comments/${id}/pin`, { method: "PUT", body: { pinned }, token })).comments);
-        toast(pinned ? "Message épinglé en haut des commentaires" : "Message désépinglé");
+        toast(pinned ? t("Message épinglé en haut des commentaires") : t("Message désépinglé"));
       });
     }
     if (act === "delete") {
-      if (!confirm("Supprimer ce message ?")) return;
+      if (!confirm(t("Supprimer ce message ?"))) return;
       sheet.close();
       return withBusy(btn, async () => {
         draw((await api(`/parties/${eventId}/comments/${id}`, { method: "DELETE", token })).comments);
-        toast("Message supprimé");
+        toast(t("Message supprimé"));
       });
     }
   });
@@ -2958,7 +3045,7 @@ function setupComments(eventId, me, initial, token, guests) {
     let searchSeq = 0;
     const search = async () => {
       const seq = ++searchSeq;
-      grid.innerHTML = `<p class="muted small">Recherche…</p>`;
+      grid.innerHTML = `<p class="muted small">${t("Recherche…")}</p>`;
       try {
         const { gifs } = await api(`/parties/${eventId}/gifs?q=${encodeURIComponent(q.value.trim())}`, { token });
         if (seq !== searchSeq) return;
@@ -2969,7 +3056,7 @@ function setupComments(eventId, me, initial, token, guests) {
                   `<button type="button" data-gif="${esc(g.id)}" title="${esc(g.title)}"><img src="${esc(g.preview)}" alt="${esc(g.title || "GIF")}" loading="lazy" width="${g.width}" height="${g.height}"></button>`,
               )
               .join("")
-          : `<p class="muted small">Aucun GIF trouvé.</p>`;
+          : `<p class="muted small">${t("Aucun GIF trouvé.")}</p>`;
       } catch (err) {
         if (seq === searchSeq) grid.innerHTML = `<p class="muted small">${esc(err.message)}</p>`;
       }
@@ -3010,7 +3097,7 @@ function setupComments(eventId, me, initial, token, guests) {
     const mine = pendingPics.filter((p) => p.eventId === eventId);
     attachments.hidden = !mine.length;
     attachments.innerHTML = mine
-      .map((p, i) => `<span class="attachment"><img src="${p.url}" alt=""><button type="button" data-unpick="${i}" aria-label="Retirer">${icon("x")}</button></span>`)
+      .map((p, i) => `<span class="attachment"><img src="${p.url}" alt=""><button type="button" data-unpick="${i}" aria-label="${esc(t("Retirer"))}">${icon("x")}</button></span>`)
       .join("");
   };
   const clearPics = () => {
@@ -3019,12 +3106,12 @@ function setupComments(eventId, me, initial, token, guests) {
     drawPics();
   };
   const addPics = (files) => {
-    if (!document.getElementById("pic-open")) return toast("Les photos ne sont pas encore activées sur ce site");
+    if (!document.getElementById("pic-open")) return toast(t("Les photos ne sont pas encore activées sur ce site"));
     const images = [...files].filter((f) => f instanceof File && f.type.startsWith("image/"));
-    if (!images.length) return toast("Ce fichier n'est pas une image");
+    if (!images.length) return toast(t("Ce fichier n'est pas une image"));
     for (const file of images) {
       if (pendingPics.length >= MAX_COMMENT_PICS) {
-        toast(`${MAX_COMMENT_PICS} images maximum par commentaire`);
+        toast(t("{n} images maximum par commentaire", { n: MAX_COMMENT_PICS }));
         break;
       }
       pendingPics.push({ eventId, file, url: URL.createObjectURL(file) });
@@ -3043,7 +3130,7 @@ function setupComments(eventId, me, initial, token, guests) {
   textarea.addEventListener("media", (ev) => {
     const files = ev.detail.filter((f) => f instanceof File);
     if (files.length) addPics(files);
-    else toast("Ce clavier n'envoie pas encore d'images à ce site : utilisez le bouton photo");
+    else toast(t("Ce clavier n'envoie pas encore d'images à ce site : utilisez le bouton photo"));
   });
   const picBtn = document.getElementById("pic-open");
   const picFile = document.getElementById("pic-file");
@@ -3085,34 +3172,38 @@ function renderEdit(eventId, data) {
   const { event } = data;
   const identity = getIdentity(eventId);
   app.innerHTML = `
-    <nav class="topbar"><a href="/e/${esc(eventId)}" id="back">← Retour</a></nav>
+    <nav class="topbar"><a href="/e/${esc(eventId)}" id="back">← ${t("Retour")}</a>${langSwitch()}</nav>
     <form id="edit-form" class="card stack" autocomplete="off">
-      <h2>Modifier l'événement</h2>
-      <label>Titre <input name="title" required maxlength="120" value="${esc(event.title)}"></label>
+      <h2>${t("Modifier l'événement")}</h2>
+      <label>${t("Titre")} <input name="title" required maxlength="120" value="${esc(event.title)}"></label>
       <div class="row">
-        <label>Date <input name="date" type="date" required value="${esc(event.date)}"></label>
-        <label>Heure <input name="time" type="time" value="${esc(event.time)}"></label>
+        <label>${t("Date")} <input name="date" type="date" required value="${esc(event.date)}"></label>
+        <label>${t("Heure")} <input name="time" type="time" value="${esc(event.time)}"></label>
       </div>
-      <label>Adresse <input name="address" maxlength="300" value="${esc(event.address)}"></label>
-      <label>Détails <textarea name="description" rows="4" maxlength="2000">${esc(event.description)}</textarea></label>
+      <label>${t("Adresse")} <input name="address" maxlength="300" value="${esc(event.address)}"></label>
+      <label>${t("Détails")} <textarea name="description" rows="4" maxlength="2000">${esc(event.description)}</textarea></label>
       ${extraFields(event)}
-      <button class="primary" type="submit">Enregistrer</button>
+      <button class="primary" type="submit">${t("Enregistrer")}</button>
     </form>
     <section class="card danger-zone stack">
-      <h2>Supprimer l'événement</h2>
-      <p class="muted small">L'événement disparaît pour tout le monde : invités, réponses, commentaires et fond. La playlist Spotify, elle, reste sur Spotify. C'est définitif.</p>
-      <button class="danger" id="delete-event">${icon("trash")} Supprimer « ${esc(event.title)} »</button>
+      <h2>${t("Supprimer l'événement")}</h2>
+      <p class="muted small">${t("L'événement disparaît pour tout le monde : invités, réponses, commentaires et fond. La playlist Spotify, elle, reste sur Spotify. C'est définitif.")}</p>
+      <button class="danger" id="delete-event">${icon("trash")} ${t("Supprimer « {title} »", { title: esc(event.title) })}</button>
     </section>
   `;
   document.getElementById("delete-event").addEventListener("click", (ev) => {
     const others = data.guests.length - 1;
-    const warning = `Supprimer « ${event.title} » pour tout le monde ?${others > 0 ? `\n\n${others} ${others > 1 ? "invités perdront" : "invité perdra"} l'accès.` : ""}\n\nCette action est définitive.`;
+    const warning =
+      t("Supprimer « {title} » pour tout le monde ?", { title: event.title }) +
+      (others > 0 ? "\n\n" + tn(others, "{n} invité perdra l'accès.", "{n} invités perdront l'accès.") : "") +
+      "\n\n" +
+      t("Cette action est définitive.");
     if (!confirm(warning)) return;
     withBusy(ev.currentTarget, async () => {
       await api(`/parties/${eventId}`, { method: "DELETE", token: identity.token });
       forgetIdentity(eventId);
       navigate("/mes-evenements");
-      toast("Événement supprimé");
+      toast(t("Événement supprimé"));
     });
   });
   document.getElementById("back").addEventListener("click", (ev) => {
@@ -3125,7 +3216,7 @@ function renderEdit(eventId, data) {
     const body = Object.fromEntries(new FormData(form));
     withBusy(form.querySelector("button"), async () => {
       renderSpace(eventId, await api(`/parties/${eventId}`, { method: "PATCH", body, token: identity.token }));
-      toast("Enregistré");
+      toast(t("Enregistré"));
     });
   });
 }
@@ -3133,7 +3224,7 @@ function renderEdit(eventId, data) {
 function renderMessage(text) {
   setBackground(null, 0);
   applyColor("");
-  app.innerHTML = `<section class="card center stack"><div class="hero-icon">${icon("search")}</div><p>${esc(text)}</p><a class="btn primary" href="/">Créer un événement</a></section>`;
+  app.innerHTML = `<nav class="topbar lang-only">${langSwitch()}</nav><section class="card center stack"><div class="hero-icon">${icon("search")}</div><p>${esc(text)}</p><a class="btn primary" href="/">${t("Créer un événement")}</a></section>`;
 }
 
 // ---------- router ----------
