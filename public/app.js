@@ -1717,7 +1717,7 @@ function musicSection(event, me, spotify = {}) {
       <div data-live="songs">${
         songs.length
           ? `<h3>${t("Ajoutées par les invités")} <span class="count">${songs.length}</span></h3>
-             <ul class="tracks">${songs.map((song) => trackItem(song, t("par {name}", { name: esc(song.addedBy) }))).join("")}</ul>`
+             <ul class="tracks added-songs">${songs.map((song) => trackItem(song, t("par {name}", { name: esc(song.addedBy) }))).join("")}</ul>`
           : ""
       }</div>
       ${hostControls}
